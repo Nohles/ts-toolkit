@@ -1,0 +1,20 @@
+{
+  "text": {
+    "language": "en",
+    "plain": "Next: The storm arrives.",
+    "ssml": "Next: <readium:link id=\"link1\" />"
+  },
+  "children": [
+    {
+      "id": "link1",
+      "children": [
+        {
+          "id": "ch2-teaser",
+          "text": {
+            "plain": "The storm arrives."
+          }
+        }
+      ]
+    }
+  ]
+}

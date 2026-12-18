@@ -1,81 +1,57 @@
 {
-  "role": [
-    "table"
-  ],
+  "role": ["table"],
   "children": [
     {
-      "role": [
-        "row"
-      ],
+      "role": ["row"],
       "children": [
         {
+          "role": ["columnheader"],
           "text": {
             "plain": "Name"
-          },
-          "role": [
-            "columnheader"
-          ]
+          }
         },
         {
+          "role": ["columnheader"],
           "text": {
             "plain": "Role"
-          },
-          "role": [
-            "columnheader"
-          ]
+          }
         }
       ]
     },
     {
-      "role": [
-        "row"
-      ],
+      "role": ["row"],
       "children": [
         {
+          "role": ["rowheader"],
           "text": {
             "plain": "Ada"
-          },
-          "role": [
-            "rowheader"
-          ]
+          }
         },
         {
+          "role": ["cell"],
           "text": {
             "plain": "Engineer"
-          },
-          "role": [
-            "cell"
-          ]
+          }
         }
       ]
     },
     {
-      "role": [
-        "row"
-      ],
+      "role": ["row"],
       "children": [
         {
+          "role": ["rowheader"],
           "text": {
             "plain": "Grace"
-          },
-          "role": [
-            "rowheader"
-          ]
+          }
         },
         {
+          "role": ["cell"],
           "text": {
             "plain": "Admiral"
-          },
-          "role": [
-            "cell"
-          ]
+          }
         }
       ]
     }
   ],
-  "description": {
-    "text": {
-      "plain": "Team roster"
-    }
-  }
+  "name": "Team roster"
 }

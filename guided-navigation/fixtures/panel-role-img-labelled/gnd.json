@@ -1,0 +1,17 @@
+{
+  "role": ["body"],
+  "children": [
+    {
+      "role": ["image", "panel"],
+      "children": [
+        {
+          "role": ["paragraph", "bubble"],
+          "text": {
+            "plain": "The keeper says: \"Nearly there.\""
+          }
+        }
+      ],
+      "name": "The keeper at the top of the stairs"
+    }
+  ]
+}

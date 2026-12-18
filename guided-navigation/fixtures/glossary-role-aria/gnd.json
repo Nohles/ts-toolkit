@@ -1,49 +1,31 @@
 {
-  "role": [
-    "glossary"
-  ],
+  "role": ["glossary"],
   "children": [
     {
+      "role": ["term"],
       "id": "fresnel-lens",
-      "children": [
-        {
-          "text": {
-            "plain": "Fresnel lens"
-          },
-          "role": [
-            "term"
-          ]
-        }
-      ]
+      "text": {
+        "plain": "Fresnel lens"
+      }
     },
     {
+      "role": ["definition"],
       "text": {
         "plain": "A compact lens for focusing light."
-      },
-      "role": [
-        "definition"
-      ]
+      }
     },
     {
+      "role": ["term"],
       "id": "keeper",
-      "children": [
-        {
-          "text": {
-            "plain": "Keeper"
-          },
-          "role": [
-            "term"
-          ]
-        }
-      ]
+      "text": {
+        "plain": "Keeper"
+      }
     },
     {
+      "role": ["definition"],
       "text": {
         "plain": "A person responsible for maintaining a lighthouse."
-      },
-      "role": [
-        "definition"
-      ]
+      }
     }
   ]
 }

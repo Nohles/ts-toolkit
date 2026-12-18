@@ -1,14 +1,8 @@
 {
-  "role": [
-    "math"
-  ],
+  "role": ["math"],
+  "textref": "#css(span)",
   "text": {
     "plain": "x² + y² = z²"
   },
-  "textref": "#css(span)",
-  "description": {
-    "text": {
-      "plain": "x squared plus y squared equals z squared"
-    }
-  }
+  "name": "x squared plus y squared equals z squared"
 }

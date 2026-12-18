@@ -1,24 +1,13 @@
 {
-  "role": [
-    "body"
-  ],
+  "role": ["body"],
   "children": [
     {
-      "role": [
-        "section",
-        "cover"
-      ],
+      "role": ["section", "cover"],
       "children": [
         {
+          "role": ["image"],
           "imgref": "cover.jpg",
-          "role": [
-            "image"
-          ],
-          "description": {
-            "text": {
-              "plain": "Lighthouses of the Atlantic, by J. Smith"
-            }
-          }
+          "name": "Lighthouses of the Atlantic, by J. Smith"
         }
       ]
     }

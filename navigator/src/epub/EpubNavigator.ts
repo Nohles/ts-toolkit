@@ -1,8 +1,9 @@
 import { Layout, Link, Locator, LocatorText, Profile, Publication, ReadingProgression, Timeline, TimelineItem, getCssSelector, getHtmlId } from "@readium/shared";
+import { decodeFragmentComponent } from "@readium/helpers";
 import { Configurable, ConfigurableSettings, LineLengths, ProgressionRange, VisualNavigator, VisualNavigatorViewport } from "../index.ts";
 import { FramePoolManager } from "./frame/FramePoolManager.ts";
 import { FXLFramePoolManager } from "./fxl/FXLFramePoolManager.ts";
-import { CommsEventKey, ContextMenuEvent, DecorationActivatedEvent, DecorationPointerEnterData, DecorationPointerLeaveData, FXLModules, ModuleLibrary, ModuleName, ReflowableModules, BasicTextSelection, FrameClickEvent, SuspiciousActivityEvent, KeyboardPeripheralEvent, TextLayout, PointedPieceRequest, PointedPieceResponse } from "@readium/navigator-html-injectables";
+import { CommsEventKey, ContextMenuEvent, DecorationActivatedEvent, DecorationPointerEnterData, DecorationPointerLeaveData, FXLModules, ModuleLibrary, ModuleName, ReflowableModules, BasicTextSelection, FrameClickEvent, SuspiciousActivityEvent, KeyboardPeripheralEvent, TextLayout, PointedPieceRequest, PointedPieceResponse, PointedPieceRule } from "@readium/navigator-html-injectables";
 import { Decoration, OnDecorationActivatedEvent, OnDecorationPointerEnterEvent, OnDecorationPointerLeaveEvent, DecorationObserver, DecorableNavigator, DecoratorConfig, decorationsEqual, resolveDecorationForWire, supportsDecorationStyle as canRenderDecorationStyle, DecorationStyleType } from "../decorations/index.ts";
 import * as path from "path-browserify";
 import { FXLFrameManager } from "./fxl/FXLFrameManager.ts";
@@ -59,6 +60,8 @@ export interface EpubNavigatorListeners {
 
 // Expired comms callbacks are dropped, never called.
 const POINTED_PIECE_TIMEOUT = 1000;
+// Placeholder origin so URL can normalize in-document link fragments.
+const BASE = "https://navigator.invalid/";
 
 const defaultListeners = (listeners: EpubNavigatorListeners): EpubNavigatorListeners => ({
     frameLoaded: listeners.frameLoaded || (() => {}),
@@ -320,7 +323,7 @@ export class EpubNavigator extends VisualNavigator implements Configurable<Confi
                 this._keyboardPeripherals,
                 (href) => this.pub.timeline.segmentsForHref(href)
                     .flatMap(item => item.references)
-                    .map(ref => { const h = ref.indexOf('#'); return h >= 0 ? ref.slice(h + 1) : ''; })
+                    .map(ref => { const h = ref.indexOf('#'); return h >= 0 ? decodeFragmentComponent(ref.slice(h + 1)) : ''; })
                     .filter(Boolean),
                 [...this._decorationResizeSelectors],
                 this._upgradeInsecureRequests
@@ -583,7 +586,7 @@ export class EpubNavigator extends VisualNavigator implements Configurable<Confi
                         const origHref = element.attributes.getNamedItem("href")?.value!;
                         if (origHref.startsWith("#")) {
                             if (!this._navigationLocked) this.go(this.currentLocation.copyWithLocations({
-                                fragments: [origHref.substring(1)]
+                                fragments: [new URL(origHref, BASE).hash.slice(1)]
                             }), false, () => { });
                         } else if(
                             origHref.startsWith("http://") ||
@@ -940,10 +943,11 @@ export class EpubNavigator extends VisualNavigator implements Configurable<Confi
     }
 
     /**
-     * Returns the first of `pieces` under the point of `event`, else the first containing the element it targets,
+     * Returns the first of `pieces` starting in the container `rules` resolve the element `event` targets to, if any,
+     * else the innermost under its point, else the innermost containing that element,
      * in the resource of the frame it comes from. Undefined when none does.
      */
-    public async findPointedPiece(event: FrameClickEvent, pieces: Locator[]): Promise<Locator | undefined> {
+    public async findPointedPiece(event: FrameClickEvent, pieces: Locator[], rules?: PointedPieceRule[], current?: Locator): Promise<Locator | undefined> {
         const frames = this._cframes.filter(f => !!f) as (FrameManager | FXLFrameManager)[];
         const i = frames.findIndex(frame => frame.source === event.targetFrameSrc);
         const href = i >= 0 ? this.viewport.readingOrder[i] : undefined;
@@ -961,7 +965,9 @@ export class EpubNavigator extends VisualNavigator implements Configurable<Confi
                 cssSelector: event.cssSelector!,
                 x: event.x - this._spreadOffsetX(event.targetFrameSrc),
                 y: event.y,
-                pieces: candidates.map(piece => [piece.text?.serialize(), getCssSelector(piece.locations)])
+                pieces: candidates.map(piece => [piece.text?.serialize(), getCssSelector(piece.locations)]),
+                rules,
+                current: current?.href.split("#")[0] === href ? [current.text?.serialize(), getCssSelector(current.locations)] : undefined
             };
             // The reply is posted before the ack, so a pending request on ack got no reply.
             const sent = frames[i].msg?.send("pointed_piece", request, () => resolve(-1));
@@ -1195,11 +1201,14 @@ export class EpubNavigator extends VisualNavigator implements Configurable<Confi
         this.notifyViewportChange(this.listeners.viewportChanged);
         this.listeners.positionChanged(this.currentLocation);
         const locatorForTimeline = progression.fragmentId
-            ? this.currentLocation.copyWithLocations({ fragments: [`#${progression.fragmentId}`] })
+            ? this.currentLocation.copyWithLocations({ fragments: [encodeURIComponent(progression.fragmentId)] })
             : this.currentLocation;
         this._visibleFragmentIds = progression.visibleFragmentIds ?? [];
         this._notifyTimelineChange(locatorForTimeline);
+        const previousFrames = this._cframes;
         await this.framePool.update(this.pub, this.currentLocation, this.determineModules());
+        // The pool can rebuild the shown frame, e.g. when CSS changed while it was loading
+        if (this._cframes.some((f, i) => f && f !== previousFrames[i])) this.attachListener();
     }
 
     public goBackward(_: boolean, cb: (ok: boolean) => void): void {
@@ -1209,6 +1218,10 @@ export class EpubNavigator extends VisualNavigator implements Configurable<Confi
             this.changeResource(-1).then((ok) => {
                 this._isNavigating = false;
                 cb(ok);
+            }).catch((error) => {
+                console.error(error);
+                this._isNavigating = false;
+                cb(false);
             });
         } else {
             this._cframes[0]?.msg?.send("go_prev", undefined, async (ack) => {
@@ -1231,6 +1244,10 @@ export class EpubNavigator extends VisualNavigator implements Configurable<Confi
             this.changeResource(1).then((ok) => {
                 this._isNavigating = false;
                 cb(ok);
+            }).catch((error) => {
+                console.error(error);
+                this._isNavigating = false;
+                cb(false);
             });
         } else {
             this._cframes[0]?.msg?.send("go_next", undefined, async (ack) => {
@@ -1373,8 +1390,8 @@ export class EpubNavigator extends VisualNavigator implements Configurable<Confi
                         // so anchor previous/next on the two ends of the visible run instead of
                         // on `item` itself.
                         const ids = this._visibleFragmentIds;
-                        let first = (ids.length ? target.locate(this.currentLocation.copyWithLocations({ fragments: [`#${ids[0]}`] })) : undefined) ?? item;
-                        const last = (ids.length ? target.locate(this.currentLocation.copyWithLocations({ fragments: [`#${ids[ids.length - 1]}`] })) : undefined) ?? item;
+                        let first = (ids.length ? target.locate(this.currentLocation.copyWithLocations({ fragments: [encodeURIComponent(ids[0])] })) : undefined) ?? item;
+                        const last = (ids.length ? target.locate(this.currentLocation.copyWithLocations({ fragments: [encodeURIComponent(ids[ids.length - 1])] })) : undefined) ?? item;
                         // The current resource's own bare-href container(s) have no DOM anchor,
                         // so they never appear among visible fragment ids. Only when scrollTop is
                         // actually 0 (untracked content can precede the first fragment, and

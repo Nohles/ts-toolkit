@@ -1,0 +1,21 @@
+{
+  "role": ["body"],
+  "children": [
+    {
+      "role": ["section", "chapter"],
+      "children": [
+        {
+          "role": ["section"],
+          "children": [
+            {
+              "role": ["paragraph"],
+              "text": {
+                "plain": "It was a dark and stormy night."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

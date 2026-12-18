@@ -1,10 +1,10 @@
 import type { GuidedNavigationObject } from "@readium/shared";
 import type { GndRole } from "./types.ts";
-import { extractNodeRoles, hasExplicitRole } from "./roles.ts";
+import { extractNodeRoles } from "./roles.ts";
 import {
   extractNodeAria,
+  extractNodeSpans,
   normalizedNodeText,
-  normalizedNodeTextExcludingExplicitRoles,
   convertElementToSSMLTag,
   skippedElements,
 } from "./a11y.ts";
@@ -15,7 +15,7 @@ import {
   normalizeWhitespace,
 } from "./text.ts";
 import { ssmlAttrEscape, ssmlTextEscape } from "@readium/helpers";
-import { type ObjBuilder, NavObject, isEmptyObj, finalizeToGuidedNavigationObject, setDescription } from "./object.ts";
+import { type ObjBuilder, NavObject, isEmptyObj, finalizeToGuidedNavigationObject, setNameAndDescription } from "./object.ts";
 import { type GndMediaType, isAncestorOf, isInlineTag, sniffMediaType } from "./dom.ts";
 import { declaredLanguage, nodeLanguage, sameLanguage } from "./language.ts";
 import { encodeDomRangeFragment, encodeTextFragmentDirective } from "./textrefFragment.ts";
@@ -33,6 +33,7 @@ const MATHML_NS = "http://www.w3.org/1998/Math/MathML";
 
 const TEXT_NODE = 3;
 const ELEMENT_NODE = 1;
+const DOCUMENT_POSITION_FOLLOWING = 4;
 
 // These elements are normally treated as inline (text flows through them
 // without opening their own object), but when they carry a role of their own
@@ -46,13 +47,15 @@ function isBlockNode(tagName: string, roles: GndRole[]): boolean {
 
 type SegmentKind = "text" | "break" | "placeholder";
 
-interface Segment {
+export interface Segment {
   kind: SegmentKind;
   text?: string;
   ctx?: SSMLContext;
   tag?: string;
   child?: NavObject;
   candidateID?: string;
+  // A placeholder's own pieces of the sentence's plain text, e.g. a link's words.
+  words?: Segment[];
 }
 
 /** Walks a DOM subtree, building the Guided Navigation object tree. */
@@ -86,11 +89,6 @@ export class Converter {
   private root = new NavObject();
   private current = this.root;
 
-  // Captions whose text was already folded into a table's `description` —
-  // only these specific elements go silent, not the whole table (rows/cells
-  // still need their own text).
-  private foldedCaptions = new Set<Element>();
-
   private segments: Segment[] = [];
   private textAcc = "";
   private currentCtx: SSMLContext = { lang: undefined, tag: "" };
@@ -109,6 +107,8 @@ export class Converter {
   // The plain-text string of the flow flushText() just flushed, read by
   // tail() right after calling it as the text-fragment candidate text.
   private lastFlowText: string | null = null;
+  // When set, records the converted content's plain-text pieces in source order, across flows: a link's words.
+  words: Segment[] | null = null;
 
   constructor(xmlParsed: boolean) {
     this.xmlParsed = xmlParsed;
@@ -174,26 +174,22 @@ export class Converter {
     return builders.map(finalizeToGuidedNavigationObject);
   }
 
-  // An explicit-role descendant is content in its own right and skips
-  // inherited `noText` — except `caption`, always the already-folded source.
-  private descend(el: Element, roles: GndRole[]) {
+  private descend(el: Element) {
     const node = new NavObject();
     node.el = el;
-    node.noText =
-      this.foldedCaptions.has(el) || ((!hasExplicitRole(el) || roles.includes("caption")) && this.current.noText);
     this.current.children.push(node);
     this.current.hasChildBlock = true;
     this.current = node;
   }
 
   private appendChild(child: NavObject) {
-    child.noText = this.current.noText;
     this.current.children.push(child);
   }
 
   private walk(node: Node) {
     if (node.nodeType === TEXT_NODE) {
-      this.text(node);
+      // Punctuation belonging to an object is taken in by that object's own walk.
+      if (!Converter.punctuationOwner(node)) this.text(node);
       return;
     }
     if (node.nodeType !== ELEMENT_NODE) return;
@@ -202,7 +198,11 @@ export class Converter {
     const parent = this.current;
     const wasSkip = this.head(el);
     if (!wasSkip) {
+      const punctuation = this.current !== parent && this.current.el === el ? Converter.ownPunctuation(el) : [];
+      const isBefore = (n: Node) => (n.compareDocumentPosition(el) & DOCUMENT_POSITION_FOLLOWING) !== 0;
+      for (const n of punctuation) if (isBefore(n)) this.text(n);
       for (let c = el.firstChild; c; c = c.nextSibling) this.walk(c);
+      for (const n of punctuation) if (!isBefore(n)) this.text(n);
     }
     this.tail(el, wasSkip, parent);
   }
@@ -215,55 +215,54 @@ export class Converter {
     if (skippedElements.has(tagName)) return true;
     if (this.suppressed.has(el) && el !== this.allowNode) return true;
 
-    const [aria, visible, ariaLanguage] = extractNodeAria(el);
-    if (!visible && el !== this.allowNode) return true;
-
     const roles = extractNodeRoles(el);
+    const { name, description, visible } = extractNodeAria(el, roles);
+    if (!visible && el !== this.allowNode) return true;
 
     if (
       (tagName === "img" || tagName === "svg") &&
       (roles.includes("presentation") ||
-        (aria === null && el.hasAttribute("alt") && el.getAttribute("alt")!.trim() === ""))
+        (name === null && el.hasAttribute("alt") && el.getAttribute("alt")!.trim() === ""))
     ) {
       return true;
     }
 
     if (tagName === "br") {
       // Within an abbreviation's expansion, a line break is only visual.
-      if (!this.current.noText && !this.textContext(el).abbr) {
+      if (!this.textContext(el).abbr) {
         this.closeSegment();
         this.segments.push({ kind: "break" });
+        this.words?.push({ kind: "break" });
         this.flowEndsWithSpace = true;
       }
       return true;
     }
 
     if (roles.includes("pagebreak")) {
-      return !pagebreak(this, el, aria, ariaLanguage, roles);
+      return !pagebreak(this, el, name, description, roles);
     }
     if (tagName === "a" && roles.includes("noteref") && el.getAttribute("href")) {
-      noteref(this, el, roles);
+      noteref(this, el, roles, name, description);
       return true;
     }
     if (tagName === "a" && (roles.includes("glossref") || roles.includes("biblioref")) && el.getAttribute("href")) {
-      reference(this, el, roles, aria, ariaLanguage);
+      reference(this, el, roles, name, description);
       return true;
     }
     if (tagName === "a" && el.getAttribute("href")) {
-      // Any other link — a backlink, or a plain navigational
-      // link with no specific role (e.g. a TOC entry) — carries its href as
-      // textref. When it's the sole content of its enclosing block (the usual
-      // case for list items), the hoist rule promotes it onto that block;
-      // otherwise it becomes an inline SSML placeholder like any other
-      // embedded object.
-      link(this, el, roles, aria, ariaLanguage);
+      // Any other link — a backlink, or a plain navigational link with no
+      // specific role (e.g. a TOC entry). When it's the sole content of its
+      // enclosing block (the usual case for list items), the hoist rule
+      // promotes it onto that block; otherwise it becomes an inline SSML
+      // placeholder like any other embedded object.
+      link(this, el, roles, name, description);
       return true;
     }
     if (tagName === "img") {
       const obj: ObjBuilder = { role: roles };
       const src = el.getAttribute("src");
       if (src) obj.imgref = src;
-      if (aria) setDescription(obj, aria, ariaLanguage);
+      setNameAndDescription(obj, name, description);
       this.placeholder(el, "image", obj);
       return true;
     }
@@ -279,15 +278,15 @@ export class Converter {
       } else if (src) {
         obj.videoref = src;
       }
-      if (aria) setDescription(obj, aria, ariaLanguage);
+      setNameAndDescription(obj, name, description);
       this.placeholder(el, tagName, obj);
       return true;
     }
-    if (roles.includes("image") || roles.includes("math")) {
+    if (Converter.actsAsImage(tagName, roles) || roles.includes("math")) {
       // Elements acting as images without being one, e.g. <span role="img">:
       // their content is replaced by their accessible name.
       const obj: ObjBuilder = { role: roles };
-      if (aria) setDescription(obj, aria, ariaLanguage);
+      setNameAndDescription(obj, name, description);
       if (roles.includes("math")) {
         // MathML is carried as-is in SSML, other math markup as plain text.
         if (el.namespaceURI === MATHML_NS) {
@@ -307,50 +306,19 @@ export class Converter {
     }
 
     this.flushText();
-    this.descend(el, roles);
+    if (!isInlineTag(tagName)) this.words?.push({ kind: "break" });
+    this.descend(el);
 
     const cur = this.current.object;
     if (roles.length > 0) cur.role = roles;
-    if (aria) {
-      setDescription(cur, aria, ariaLanguage);
-      if (roles.includes("figure")) {
-        this.current.noText = true;
-      }
-    } else if (roles.includes("figure")) {
-      const caption = this.implicitCaptionOf(el);
-      if (caption) {
-        // Not suppressed — walked normally so a nested explicit-role
-        // descendant (e.g. a credit) still speaks.
-        const { text, language } = normalizedNodeTextExcludingExplicitRoles(caption);
-        if (text) {
-          setDescription(cur, text, language);
-          this.current.noText = true;
-        }
-      }
-    } else if (roles.includes("table")) {
-      const caption = this.implicitCaptionOf(el);
-      if (caption) {
-        const { text, language } = normalizedNodeTextExcludingExplicitRoles(caption);
-        if (text) {
-          setDescription(cur, text, language);
-          this.foldedCaptions.add(caption);
-        }
-      }
-    }
+    setNameAndDescription(cur, name, description);
+    const { colspan, rowspan } = extractNodeSpans(el, roles);
+    if (colspan) cur.colspan = colspan;
+    if (rowspan) cur.rowspan = rowspan;
     const id = el.getAttribute("id");
     if (id) cur.id = id;
 
     return false;
-  }
-
-  // HTML-AAM implicit name: a table/figure with no explicit ARIA name folds
-  // its native/ARIA caption child's text in as its own description instead
-  // of speaking that child separately.
-  private implicitCaptionOf(el: Element): Element | null {
-    for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
-      if (extractNodeRoles(c).includes("caption") && !c.getAttribute("aria-labelledby")) return c;
-    }
-    return null;
   }
 
   private tail(el: Element, wasSkip: boolean, parent: NavObject) {
@@ -361,6 +329,7 @@ export class Converter {
     if (roles.includes("pagebreak")) return;
     if (isBlockNode(tagName, roles)) {
       this.flushText();
+      if (!isInlineTag(tagName)) this.words?.push({ kind: "break" });
       // A child block splits el's text into several flows; the last one alone doesn't represent el.
       if (this.current.hasChildBlock) {
         this.lastFlowRange = null;
@@ -404,8 +373,8 @@ export class Converter {
   }
 
   private text(node: Node) {
-    if (this.current.noText) return;
     const data = node.nodeValue ?? "";
+    this.words?.push({ kind: "text", text: normalizeWhitespace(data, false) });
     if (/^\s*$/.test(data)) {
       if (this.textAcc.length > 0 || this.segments.length > 0) {
         this.textAcc += normalizeWhitespace(data, this.flowEndsWithSpace);
@@ -436,17 +405,18 @@ export class Converter {
     // An abbreviation's text is replaced by its expansion as a whole, so it wins over any formatting inside it.
     // It applies only if all its text is in one object, so its alias is never repeated or misplaced.
     // The outermost one wins, its expansion covering any nested inside it.
-    let abbr: SSMLContext | undefined;
-    for (let p = node.parentElement, enclosing = false; p; p = p.parentElement) {
-      const alias = abbreviationExpansion(p);
-      if (alias) {
-        if (!enclosing && Converter.containsObject(p)) break;
-        abbr = { lang: declaredLanguage(p), tag: "sub", attrs: { alias }, abbr: p };
+    const owner = Converter.punctuationOwner(node);
+    let abbr = owner ? Converter.abbreviationOver(owner) : null;
+    if (!owner) {
+      let p = node.parentElement;
+      for (; p && p !== this.current.el; p = p.parentElement) {
+        if (!abbreviationExpansion(p)) continue;
+        if (Converter.containsObject(p)) break;
+        abbr = p;
       }
-      if (p === this.current.el) enclosing = true;
-      if (enclosing && !Converter.isSoleContent(p)) break;
+      if (p && p === this.current.el) abbr = Converter.abbreviationOver(p) ?? abbr;
     }
-    if (abbr) return abbr;
+    if (abbr) return { lang: declaredLanguage(abbr), tag: "sub", attrs: { alias: abbreviationExpansion(abbr) }, abbr };
     const ctx: SSMLContext = { lang: declaredLanguage(node.parentElement), tag: "" };
     for (let p = node.parentElement; p && p !== this.current.el; p = p.parentElement) {
       const [tag, attrs] = convertElementToSSMLTag(p.tagName.toLowerCase());
@@ -471,11 +441,55 @@ export class Converter {
 
   // What head() embeds as a placeholder in the flow, rather than descending into.
   private static isPlaceholder(el: Element, tagName: string, roles: GndRole[]): boolean {
-    if (roles.includes("pagebreak") || roles.includes("image") || roles.includes("math")) return true;
+    if (roles.includes("pagebreak") || Converter.actsAsImage(tagName, roles) || roles.includes("math")) return true;
     return ["img", "svg", "audio", "video"].includes(tagName) || (tagName === "a" && !!el.getAttribute("href"));
   }
 
-  // Punctuation alongside doesn't count, e.g. the last period of <abbr><dfn>W.H.O</dfn>.</abbr>.
+  // A block comic panel holds its bubbles: an image role on it doesn't replace its content, unless it's an <svg>.
+  private static actsAsImage(tagName: string, roles: GndRole[]): boolean {
+    const isPanel = roles.includes("panel") || roles.includes("panelGroup");
+    return roles.includes("image") && (tagName === "svg" || !isPanel || !isBlockNode(tagName, roles));
+  }
+
+  // The outermost abbreviation whose text is all in obj, apart from punctuation alongside it.
+  private static abbreviationOver(obj: Element): Element | null {
+    let abbr: Element | null = null;
+    for (let p: Element | null = obj; p; p = p.parentElement) {
+      if (abbreviationExpansion(p)) abbr = p;
+      if (!Converter.isSoleContent(p)) break;
+    }
+    return abbr;
+  }
+
+  // The innermost object an abbreviation holds as its whole content, when node is punctuation alongside it:
+  // the object whose text carries the expansion, so the punctuation joins it there.
+  private static punctuationOwner(node: Node): Element | null {
+    const data = node.nodeValue ?? "";
+    if (node.nodeType !== TEXT_NODE || !/\S/.test(data) || !/^[\s\p{P}]*$/u.test(data)) return null;
+    let owner: Element | null = null;
+    for (let obj = node.parentElement?.firstElementChild ?? null; obj && Converter.isSoleContent(obj); obj = obj.firstElementChild) {
+      const tagName = obj.tagName.toLowerCase();
+      const roles = extractNodeRoles(obj);
+      if (skippedElements.has(tagName) || Converter.isPlaceholder(obj, tagName, roles) || !extractNodeAria(obj, roles).visible) break;
+      if (isBlockNode(tagName, roles)) owner = obj;
+    }
+    return owner && Converter.abbreviationOver(owner)?.contains(node) ? owner : null;
+  }
+
+  // The punctuation alongside el that its abbreviation holds, in document order.
+  private static ownPunctuation(el: Element): Node[] {
+    const abbr = Converter.abbreviationOver(el);
+    const found: Node[] = [];
+    const collect = (n: Node) => {
+      if (n === el) return;
+      if (n.nodeType === TEXT_NODE && Converter.punctuationOwner(n) === el) found.push(n);
+      for (let c = n.firstChild; c; c = c.nextSibling) collect(c);
+    };
+    if (abbr) collect(abbr);
+    return found;
+  }
+
+  // Punctuation alongside doesn't count, e.g. the period of <abbr><dfn>Dr</dfn>.</abbr>.
   private static isSoleContent(el: Element): boolean {
     for (let s = el.parentNode?.firstChild; s; s = s.nextSibling) {
       if (s !== el && (s.nodeType === ELEMENT_NODE || (s.nodeType === TEXT_NODE && !/^[\s\p{P}]*$/u.test(s.nodeValue ?? "")))) return false;
@@ -507,15 +521,15 @@ export class Converter {
     this.flowLastOffset = 0;
   }
 
-  placeholder(el: Element, tag: string, object: ObjBuilder, candidateID?: string) {
+  // `words`: the object's pieces of plain text when they're part of the sentence it sits in, e.g. a link's.
+  placeholder(el: Element, tag: string, object: ObjBuilder, { candidateID, words }: { candidateID?: string; words?: Segment[] } = {}) {
     if (isEmptyObj(object)) return;
+    if (!object.textref && this.selectorPredicate?.(object.role ?? [])) {
+      object.textref = textrefForSelector(selectorForElement(el, this.selectorRoot, this.selectorRootAnchor), el);
+    }
     const child = new NavObject();
     child.el = el;
     child.object = object;
-    if (this.current.noText) {
-      this.appendChild(child);
-      return;
-    }
     this.closeSegment();
     this.pendingChildren.push(child);
     this.segments.push({
@@ -523,7 +537,9 @@ export class Converter {
       tag,
       child,
       candidateID: candidateID ?? el.getAttribute("id") ?? undefined,
+      words: words?.length ? words : undefined,
     });
+    this.words?.push(...(words?.length ? words : [{ kind: "placeholder" as const }]));
     this.flowEndsWithSpace = false;
   }
 
@@ -616,7 +632,8 @@ export class Converter {
         if (!textLangs.some((other) => sameLanguage(other, lang))) textLangs.push(lang);
       }
     }
-    let baseLang = declaredLanguage(this.current.el ?? null);
+    // A sub-conversion's own content is in the language of the element it converts.
+    let baseLang = declaredLanguage(this.current.el ?? this.allowNode);
     if (textLangs.length === 1) {
       baseLang = textLangs[0];
     }
@@ -654,7 +671,7 @@ export class Converter {
     let sawBreak = false;
     let sawPlaceholder = false;
     let midSpace = false;
-    for (const seg of segments) {
+    for (const seg of segments.flatMap((s) => s.words ?? [s])) {
       if (seg.kind === "text") {
         const lead = seg.text!.startsWith(" ");
         const t = seg.text!.replace(/^ +| +$/g, "");

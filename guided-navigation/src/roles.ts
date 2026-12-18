@@ -89,6 +89,7 @@ const epubTypeRoles: Record<string, GndRole> = {
   appendix: "appendix",
   aside: "aside",
   backlink: "backlink",
+  balloon: "bubble",
   biblioentry: "listItem", // Deprecated in DPUB-ARIA 1.1
   bibliography: "bibliography",
   biblioref: "biblioref",
@@ -100,6 +101,7 @@ const epubTypeRoles: Record<string, GndRole> = {
   credit: "credit",
   credits: "credits",
   dedication: "dedication",
+  description: "description", // https://github.com/w3c/epub-specs/issues/2936
   glossdef: "definition",
   endnote: "footnote",
   endnotes: "endnotes",
@@ -127,12 +129,15 @@ const epubTypeRoles: Record<string, GndRole> = {
   notice: "notice",
   pagebreak: "pagebreak",
   "page-list": "pagelist",
+  panel: "panel",
+  "panel-group": "panelGroup",
   pagelist: "pagelist",
   part: "part",
   preface: "preface",
   prologue: "prologue",
   pullquote: "pullquote",
   qna: "qna",
+  "sound-area": "sound",
   "table-row": "row",
   subtitle: "subtitle",
   table: "table",
@@ -176,26 +181,103 @@ const simpleElementTypeRoles: Record<string, GndRole> = {
   hr: "separator",
   summary: "summary",
   table: "table",
+  thead: "tableHead",
+  tfoot: "tableFooter",
   dfn: "term",
   dt: "term",
   video: "video",
   svg: "image",
 };
 
+// Roles that never contain themselves: on both a wrapper and its sole child, they mark one entity.
+export const nonSelfNestingRoles: ReadonlySet<GndRole> = new Set([
+  "abbreviation",
+  "abstract",
+  "acknowledgments",
+  "afterword",
+  "bibliography",
+  "body",
+  "bubble",
+  "caption",
+  "cell",
+  "chapter",
+  "colophon",
+  "columnheader",
+  "conclusion",
+  "cover",
+  "credit",
+  "credits",
+  "dedication",
+  "definition",
+  "description",
+  "endnotes",
+  "epigraph",
+  "epilogue",
+  "errata",
+  "footnote",
+  "foreword",
+  "glossary",
+  ...headingRoles,
+  "index",
+  "introduction",
+  "landmarks",
+  "listItem",
+  "loa",
+  "loi",
+  "lot",
+  "lov",
+  "main",
+  "pagelist",
+  "panel",
+  "paragraph",
+  "preface",
+  "prologue",
+  "pullquote",
+  "row",
+  "rowheader",
+  "sound",
+  "subtitle",
+  "summary",
+  "tableBody",
+  "tableFooter",
+  "tableHead",
+  "term",
+  "toc",
+]);
+
 // ARIA presentational inheritance: only a presentational <table>'s own
 // required owned elements without an explicit role inherit it.
-const tableOwnedTags = new Set(["tr", "td", "th"]);
-const tableOwnedIntermediateTags = new Set(["tr", "thead", "tbody", "tfoot"]);
+const rowGroupTags = new Set(["thead", "tbody", "tfoot"]);
+const tableOwnedTags = new Set([...rowGroupTags, "tr", "td", "th"]);
+const tableOwnedIntermediateTags = new Set([...rowGroupTags, "tr"]);
 
+// Role tokens compare case-insensitively.
+function roleTokens(el: Element): string[] {
+  return (el.getAttribute("role") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+// Recognized ARIA roles that ariaRoles doesn't map: a heading's level comes from aria-level, and table structure has no role of its own.
+const unmappedAriaRoles = new Set(["heading", "rowgroup", "treegrid"]);
+
+// The first recognized role token wins (WAI-ARIA).
+function ariaRole(el: Element): string | undefined {
+  return roleTokens(el).find((val) => unmappedAriaRoles.has(val) || Object.hasOwn(ariaRoles, val));
+}
+
+// "presentation" or its synonym "none".
+function isPresentationalRole(role: string | undefined): boolean {
+  return role !== undefined && ariaRoles[role] === "presentation";
+}
+
+// An ARIA label or description cancels a presentational role ("Presentational Roles Conflict Resolution"),
+// with Swift's subset of global attributes.
 function isElementPresentational(el: Element): boolean {
-  const role = el.getAttribute("role");
-  if (!role) return false;
-  const vals = role.split(/\s+/).filter(Boolean);
-  return vals.includes("presentation") || vals.includes("none");
+  if (!isPresentationalRole(ariaRole(el))) return false;
+  return !["aria-label", "aria-labelledby", "aria-describedby", "aria-description", "aria-details"].some((attr) => el.hasAttribute(attr));
 }
 
 function hasExplicitAriaRole(el: Element): boolean {
-  return (el.getAttribute("role") ?? "").trim() !== "";
+  return roleTokens(el).length > 0;
 }
 
 function inheritsTablePresentation(el: Element, tagName: string): boolean {
@@ -210,9 +292,7 @@ function inheritsTablePresentation(el: Element, tagName: string): boolean {
 }
 
 function hasRole(el: Element, role: string): boolean {
-  const attr = el.getAttribute("role");
-  if (!attr) return false;
-  return attr.split(/\s+/).filter(Boolean).includes(role);
+  return ariaRole(el) === role;
 }
 
 function isTableContainer(el: Element): boolean {
@@ -223,24 +303,43 @@ function isRowElement(el: Element): boolean {
   return el.tagName.toLowerCase() === "tr" || hasRole(el, "row");
 }
 
-// Unscoped <th> fallback: first row -> columnheader, else -> rowheader.
-// Walks ancestors by tag/role instead of `closest("table")` — an ARIA-only
-// table (role="grid"/"table", no literal <table> tag) has no HTML tag to
-// find, only its structural descendants.
-function isFirstRowOfTable(tr: Element): boolean {
-  let container: Element | null = null;
-  for (let p = tr.parentElement; p; p = p.parentElement) {
-    if (isTableContainer(p)) {
-      container = p;
-      break;
-    }
-  }
-  if (!container) return false;
+function isRowGroup(el: Element): boolean {
+  return rowGroupTags.has(el.tagName.toLowerCase()) || hasRole(el, "rowgroup");
+}
 
-  const walker = container.ownerDocument.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
-    acceptNode: (n) => (isRowElement(n as Element) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+// By tag/role rather than `closest()`: an ARIA-only table has no HTML tag to find.
+function closestAncestor(el: Element, test: (el: Element) => boolean): Element | null {
+  for (let p = el.parentElement; p; p = p.parentElement) if (test(p)) return p;
+  return null;
+}
+
+// The rows of `container` in document order; with `ownGroup`, only those not in a nested row group or table.
+function rowWalker(container: Element, ownGroup: boolean): TreeWalker {
+  return container.ownerDocument.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (n) => {
+      const el = n as Element;
+      if (ownGroup && (isTableContainer(el) || isRowGroup(el))) return NodeFilter.FILTER_REJECT;
+      return isRowElement(el) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    },
   });
-  return walker.nextNode() === tr;
+}
+
+/** The rows from a cell's own row to the end of its row group, for a rowspan of 0. */
+export function remainingRowsInGroup(cell: Element): number {
+  const row = closestAncestor(cell, (el) => isRowElement(el) || isTableContainer(el));
+  const group = row && isRowElement(row) ? closestAncestor(row, (el) => isRowGroup(el) || isTableContainer(el)) : null;
+  if (!row || !group) return 1;
+  const walker = rowWalker(group, true);
+  walker.currentNode = row;
+  let count = 1;
+  while (walker.nextNode()) count++;
+  return count;
+}
+
+// Unscoped <th> fallback: first row -> columnheader, else -> rowheader.
+function isFirstRowOfTable(tr: Element): boolean {
+  const container = closestAncestor(tr, isTableContainer);
+  return !!container && rowWalker(container, false).nextNode() === tr;
 }
 
 /**
@@ -253,27 +352,21 @@ function isFirstRowOfTable(tr: Element): boolean {
 // tag-name mapping below that every element gets for free.
 function computeAttrRoles(el: Element): { attrRoles: GndRole[]; presentational: boolean } {
   const attrRoles: GndRole[] = [];
-  let presentational = false;
+  const presentational = isElementPresentational(el);
 
-  const role = el.getAttribute("role");
-  if (role) {
-    for (const val of role.split(/\s+/).filter(Boolean)) {
-      if (val === "presentation" || val === "none") {
-        presentational = true;
-      }
-      if (val === "heading") {
-        // The heading level comes from aria-level. It defaults to 2:
-        // https://www.w3.org/TR/wai-aria/#heading
-        let level = 2;
-        const ariaLevel = parseInt(el.getAttribute("aria-level") ?? "", 10);
-        if (Number.isFinite(ariaLevel) && ariaLevel >= 1) {
-          level = Math.min(ariaLevel, 6);
-        }
-        attrRoles.push(headingRoles[level - 1]);
-      } else if (ariaRoles[val]) {
-        attrRoles.push(ariaRoles[val]);
-      }
+  // Only the first recognized ARIA role applies, even a cancelled presentational one.
+  const role = ariaRole(el);
+  if (role === "heading") {
+    // The heading level comes from aria-level. It defaults to 2:
+    // https://www.w3.org/TR/wai-aria/#heading
+    let level = 2;
+    const ariaLevel = parseInt(el.getAttribute("aria-level") ?? "", 10);
+    if (Number.isFinite(ariaLevel) && ariaLevel >= 1) {
+      level = Math.min(ariaLevel, 6);
     }
+    attrRoles.push(headingRoles[level - 1]);
+  } else if (role && Object.hasOwn(ariaRoles, role) && !isPresentationalRole(role)) {
+    attrRoles.push(ariaRoles[role]);
   }
 
   // epub:type is only meaningful (and only ever set) in XHTML documents with
@@ -291,12 +384,6 @@ function computeAttrRoles(el: Element): { attrRoles: GndRole[]; presentational: 
   return { attrRoles, presentational };
 }
 
-// Whether el's role was explicitly authored (`role=`/`epub:type`), not just
-// inferred from its tag — e.g. a credit line vs. a plain `<p>`/`<pre>`.
-export function hasExplicitRole(el: Element): boolean {
-  const { attrRoles, presentational } = computeAttrRoles(el);
-  return attrRoles.length > 0 || presentational;
-}
 
 export function extractNodeRoles(el: Element): GndRole[] {
   const roles: GndRole[] = [];
@@ -314,7 +401,8 @@ export function extractNodeRoles(el: Element): GndRole[] {
   }
 
   if (inheritsTablePresentation(el, tagName)) {
-    return ["presentation"];
+    // A presentational row group carries nothing over its rows.
+    return rowGroupTags.has(tagName) ? [] : ["presentation"];
   }
 
   // Based on element type. The element's own role comes first, followed by the
@@ -341,6 +429,9 @@ export function extractNodeRoles(el: Element): GndRole[] {
         }
       }
     }
+  } else if (tagName === "tbody") {
+    // HTML parsing adds a <tbody> to every table, so only one beside a <thead> or <tfoot> is known to be in the markup.
+    if (el.parentElement?.querySelector(":scope > thead, :scope > tfoot")) add("tableBody");
   } else {
     const mapped = simpleElementTypeRoles[tagName];
     if (mapped) add(mapped);

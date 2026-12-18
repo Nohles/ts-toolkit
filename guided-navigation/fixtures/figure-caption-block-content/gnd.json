@@ -1,0 +1,29 @@
+{
+  "role": ["figure"],
+  "children": [
+    {
+      "role": ["image"],
+      "imgref": "page1.jpg",
+      "name": "Page 1"
+    },
+    {
+      "role": ["caption"],
+      "children": [
+        {
+          "role": ["heading1"],
+          "id": "page1-panel1",
+          "text": {
+            "plain": "Panel 1"
+          }
+        },
+        {
+          "role": ["paragraph"],
+          "id": "page1-panel1-description",
+          "text": {
+            "plain": "Pepper walks away from the house of the witches of Chaosah."
+          }
+        }
+      ]
+    }
+  ]
+}

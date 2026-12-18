@@ -1,0 +1,16 @@
+{
+  "role": ["section"],
+  "children": [
+    {
+      "role": ["section"],
+      "children": [
+        {
+          "role": ["paragraph"],
+          "text": {
+            "plain": "The keeper climbed the stairs."
+          }
+        }
+      ]
+    }
+  ]
+}

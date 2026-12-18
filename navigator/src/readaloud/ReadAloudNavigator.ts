@@ -1,17 +1,21 @@
-import { Layout, Locator, Profile, getCssSelector } from "@readium/shared";
-import { FrameClickEvent, TextLayout, TextLineStarts } from "@readium/navigator-html-injectables";
+import { Layout, Locator, LocatorText, Profile, getCssSelector } from "@readium/shared";
+import { FrameClickEvent, PointedPieceRule, TextLayout, TextLineStarts } from "@readium/navigator-html-injectables";
 import {
+    ContextualizationOverrides,
     createLocator,
     extractLangRegionFromBCP47,
     filterByLanguages,
     LocatorOptions,
     ReadiumSpeechNavigator,
     ReadiumSpeechPlaybackEngine,
-    ReadiumSpeechPlaybackEvent,
+    ReadiumSpeechNavigatorEvent,
     ReadiumSpeechPlaybackState,
     ReadiumSpeechUtterance,
     ReadiumSpeechVoice,
     resolveUtteranceLocate,
+    resolveUtteranceSourceText,
+    SegmentationOverrides,
+    SubstitutionTable,
     sortVoicesByRegions,
     SpeechPreferences,
     WebSpeechEngine,
@@ -25,6 +29,7 @@ import type { DivinaSettings } from "../divina/preferences/index.ts";
 import { GuidedNavigationProvider, PublicationGuidedNavigationProvider } from "./GuidedNavigationProvider.ts";
 import { GO_TIMEOUT, GuidedNavigationPool, ReadingUnit, ReadingUnits } from "./ReadingUnit.ts";
 import { SpeechProgress } from "./SpeechProgress.ts";
+import { ReadFromPointerRule, defaultReadFromPointerRules } from "./ReadFromPointerRules.ts";
 import {
     IReadAloudDefaults,
     IReadAloudPreferences,
@@ -51,21 +56,38 @@ export interface ReadAloudUtterance {
 
 export interface ReadAloudListeners {
     stateChanged?: (state: ReadAloudState) => void;
+    /** Playback is asked for, but the utterance's audio isn't there yet, e.g. while a speech server synthesizes it. Called with `false` once its start, a pause, a stop or an error ends the wait. */
+    waiting?: (isWaiting: boolean) => void;
     utteranceChanged?: (utterance: ReadAloudUtterance) => void;
     /** The reader moved away from the spoken text, or came back to it. */
     detachedChanged?: (detached: boolean) => void;
     wordChanged?: (locator: Locator, word: string) => void;
+    /** The voices `settings.voice` gives each language changed, e.g. once picked. */
+    voicesChanged?: () => void;
+    /** No voice was found for `language` (BCP 47), so its content is spoken with another; called once per language. */
+    languageFallback?: (language: string) => void;
     error?: (error: unknown) => void;
 }
 
 export interface ReadAloudConfiguration {
-    /** Defaults to a `WebSpeechEngine`. */
+    /** Defaults to a `WebSpeechEngine` with the voices of the publication's languages and the reader's. */
     engine?: ReadiumSpeechPlaybackEngine;
     provider?: GuidedNavigationProvider;
     preferences?: IReadAloudPreferences;
     defaults?: IReadAloudDefaults;
     /** Whether the screen is kept awake while playing, where the browser grants a screen wake lock. Defaults to true. */
     keepAwake?: boolean;
+    /**
+     * From the pressed element outwards, the first rule matching an element decides; `exact` stops there.
+     * The outermost `container` is read from its start. Defaults to `defaultReadFromPointerRules`.
+     */
+    readFromPointerRules?: ReadFromPointerRule[];
+    /** Wording, shapes and placeholders of announcements, as `@readium/speech`'s `ReadiumSpeechNavigator` takes them. */
+    contextualizationOverrides?: ContextualizationOverrides;
+    /** Sentence suppressions and segmenter, as `@readium/speech`'s `ReadiumSpeechNavigator` takes them. */
+    segmentationOverrides?: SegmentationOverrides;
+    /** Rewrites of ASCII imitations of symbols, merged by key over `builtInSubstitutions`, a `null` rule removing one, as `@readium/speech`'s `ReadiumSpeechNavigator` takes them. */
+    substitutions?: SubstitutionTable;
 }
 
 interface TurningPosition {
@@ -87,51 +109,9 @@ interface SpokenPoint {
     offset: number;
 }
 
-/**
- * A `WebSpeechEngine` whose voices, and default voice, are those of the publication's languages.
- * Its default voice sends word boundaries when one can.
- */
-class PublicationWebSpeechEngine extends WebSpeechEngine {
-    private ready = false;
-
-    constructor(private languages: string[]) {
-        super();
-    }
-
-    override async initialize(): Promise<boolean> {
-        if (!await super.initialize({ languages: this.scope() })) return false;
-        await this.setDefaultVoice();
-        this.ready = true;
-        return true;
-    }
-
-    /** Adds the voices of `languages`, and picks the default voice among them once initialized. */
-    async setLanguages(languages: string[]): Promise<void> {
-        this.languages = languages;
-        if (this.ready) await this.setDefaultVoice();
-    }
-
-    private scope(): string[] | undefined {
-        return this.languages.length ? this.languages : undefined;
-    }
-
-    private async setDefaultVoice(): Promise<void> {
-        const languages = this.scope();
-        // Loads the voices of languages not loaded yet
-        const manager = await WebSpeechVoiceManager.initialize({ languages });
-        const available = await this.getAvailableVoices();
-        // Boundaries are preferred within the first language with voices, not over the language
-        const language = languages?.find(language => filterByLanguages(available, language).length);
-        const scoped = language ?? languages;
-        const voices = scoped ? filterByLanguages(available, scoped) : available;
-        const boundaryVoices = voices.filter(voice => voice.controls?.boundary !== false);
-        const voice = await manager.getDefaultVoice(scoped ?? [...(navigator.languages ?? ["en"])], boundaryVoices.length ? boundaryVoices : voices);
-        if (voice) await this.setVoice(voice);
-    }
-}
-
 const UTTERANCE_GROUP = "readaloud-utterance";
 const WORD_GROUP = "readaloud-word";
+const WORD_CONTEXT_LENGTH = 32;
 // Subpixel scrolling and rounding of the reported line starts.
 const LAYOUT_TOLERANCE = 1;
 
@@ -142,7 +122,7 @@ const LAYOUT_TOLERANCE = 1;
 export class ReadAloudNavigator {
     private readonly speech: ReadiumSpeechNavigator;
     private readonly engine: ReadiumSpeechPlaybackEngine;
-    private readonly publicationEngine?: PublicationWebSpeechEngine;
+    private readonly ownsEngine: boolean;
     private readonly pool: GuidedNavigationPool;
     private readonly units: ReadingUnits;
     private readonly unsubscribers: (() => void)[] = [];
@@ -152,6 +132,8 @@ export class ReadAloudNavigator {
     private _preferencesEditor: ReadAloudPreferencesEditor | null = null;
     private utteranceLocators: Locator[] = [];
     private wordLocator?: Locator;
+    // Unhighlighted while text with nothing on the page is spoken, `wordLocator` still telling where reading is.
+    private wordHidden = false;
     // Where playback resumes after pausing at a page or spread, which speech knows nothing about.
     private pausedBefore?: PausedPosition;
     // Auto-paused before this fixed-layout page, not displayed then: playback resumes once the reader turns to it.
@@ -168,6 +150,7 @@ export class ReadAloudNavigator {
     private _detached = false;
     private navigationLocked = false;
     private readonly keepAwake: boolean;
+    private readonly readFromPointerRules: ReadFromPointerRule[];
     private wakeLockWanted = false;
     private wakeLock?: Promise<WakeLockSentinel | undefined>;
     // The resource the spoken text was last shown in, to tell when the reader moves to another.
@@ -199,6 +182,7 @@ export class ReadAloudNavigator {
     private lastState: ReadAloudState = "idle";
     // Paused with pause(), not auto-paused, so moving to another utterance keeps it paused.
     private pausedByUser = false;
+    private isWaiting = false;
 
     constructor(
         private readonly navigator: Navigator & Partial<DecorableNavigator> & {
@@ -207,30 +191,40 @@ export class ReadAloudNavigator {
             readonly settings?: Readonly<EpubSettings> | Readonly<WebPubSettings> | Readonly<DivinaSettings>;
             watchTextLayout?(locators: Locator[], cb: (layout: TextLayout) => void): () => void;
             watchViewport?(cb: (viewport: VisualNavigatorViewport) => void): () => void;
-            findPointedPiece?(event: FrameClickEvent, pieces: Locator[]): Promise<Locator | undefined>;
+            findPointedPiece?(event: FrameClickEvent, pieces: Locator[], rules?: PointedPieceRule[], current?: Locator): Promise<Locator | undefined>;
             lockNavigation?(locked: boolean): void;
         },
         private readonly listeners: ReadAloudListeners = {},
         configuration: ReadAloudConfiguration = {}
     ) {
         this.keepAwake = configuration.keepAwake ?? true;
+        this.readFromPointerRules = configuration.readFromPointerRules ?? defaultReadFromPointerRules;
         this.pool = new GuidedNavigationPool(navigator.publication, configuration.provider ?? new PublicationGuidedNavigationProvider(navigator.publication));
         this.units = new ReadingUnits(navigator);
         this._preferences = new ReadAloudPreferences(configuration.preferences);
         this._defaults = new ReadAloudDefaults(configuration.defaults);
-        const metadataLanguage = navigator.publication.metadata.languages?.[0];
-        if (!configuration.engine) {
-            const languageOverride = this._preferences.languageOverride ?? this._defaults.languageOverride;
-            this.publicationEngine = new PublicationWebSpeechEngine(this.publicationLanguages(languageOverride));
+        const contentLanguages = this.contentLanguages();
+        this.ownsEngine = !configuration.engine;
+        if (configuration.engine) {
+            this.engine = configuration.engine;
+        } else {
+            const engine = new WebSpeechEngine();
+            const languages = this.publicationLanguages(this._preferences.primaryLanguageOverride ?? this._defaults.primaryLanguageOverride);
+            // The speech navigator's own initialize() shares this one
+            void engine.initialize({ languages: this.scopedLanguages(languages) }).catch(() => {});
+            this.engine = engine;
         }
-        this.engine = configuration.engine ?? this.publicationEngine!;
         this.speech = new ReadiumSpeechNavigator(this.engine, {
-            preferences: ReadAloudNavigator.speechPreferences(this._preferences, metadataLanguage),
+            languages: contentLanguages,
+            contextualizationOverrides: configuration.contextualizationOverrides,
+            segmentationOverrides: configuration.segmentationOverrides,
+            substitutions: configuration.substitutions,
+            preferences: ReadAloudNavigator.speechPreferences(this._preferences, contentLanguages[0]),
             defaults: ReadAloudNavigator.speechPreferences({
                 ...this._defaults.speech,
                 autoPause: this._defaults.autoPause,
-                languageOverride: this._defaults.languageOverride
-            }, metadataLanguage),
+                primaryLanguageOverride: this._defaults.primaryLanguageOverride
+            }, contentLanguages[0]),
         });
         this._settings = new ReadAloudSettings(this.speech.settings, this._preferences, this._defaults);
         this.displayed = navigator.viewport?.readingOrder ?? [];
@@ -290,13 +284,25 @@ export class ReadAloudNavigator {
 
     /**
      * Starts reading from the utterance under a click or tap in a displayed resource, loading that resource when needed.
+     * Some content is read from its start, following the `readFromPointerRules` configuration.
      * Resolves false when the `readFromPointer` preference is off, or the press isn't on content read aloud, or is on an interactive element, so the caller handles it.
      */
     async readFromPointer(event: FrameClickEvent): Promise<boolean> {
         if (!this._settings.readFromPointer || event.interactiveElement || !event.onContent || !this.navigator.findPointedPiece) return false;
         this.awaitedHref = undefined;
+        const playing = this.state === "playing";
+        const rules: PointedPieceRule[] = this.readFromPointerRules.map(({ role, selector, startAt, idle, playing: whilePlaying, active }) => ({
+            role,
+            selector,
+            startAt,
+            container: (playing ? whilePlaying : idle) === "container",
+            currentContainer: playing ? (active ?? whilePlaying) === "container" : undefined
+        }));
+        const current = playing ? this.speech.getCurrentContent() : undefined;
+        const currentPiece = current && this.piecesOf(current)[0];
+        const currentLocator = currentPiece ? this.locatorFor(currentPiece) : undefined;
         const unit = this.unit;
-        const index = unit ? await this.pointedIndex(event, this.speech.getContentQueue()) : -1;
+        const index = unit ? await this.pointedIndex(event, this.speech.getContentQueue(), rules, currentLocator) : -1;
         if (unit && index >= 0) {
             this.attach();
             return this.loadUnit(() => unit, () => index);
@@ -306,7 +312,7 @@ export class ReadAloudNavigator {
         if (unit?.links.some(link => link.href.split("#")[0] === href)) return false;
         this.attach();
         return this.loadUnit(() => this.units.around(href), async queue => {
-            const index = await this.pointedIndex(event, queue);
+            const index = await this.pointedIndex(event, queue, rules);
             return index >= 0 ? index : this.startIndex(queue, this.navigator.currentLocator);
         });
     }
@@ -408,27 +414,27 @@ export class ReadAloudNavigator {
         const voices = await this.speech.getVoices();
         const languages = options.languages?.length ? options.languages : undefined;
         const filtered = languages ? filterByLanguages(voices, languages) : voices;
-        const publicationLanguages = this.publicationLanguages(this._settings.languageOverride);
+        const publicationLanguages = this.publicationLanguages(this._settings.primaryLanguageOverride);
         const preferred = languages
             ?? (publicationLanguages.length ? publicationLanguages : [...(navigator.languages ?? ["en"])]);
         return sortVoicesByRegions(preferred, filtered);
     }
 
     /**
-     * The base languages voices can be had in, e.g. for `languageOverride`, without loading their voices.
+     * The base languages voices can be had in, e.g. for `primaryLanguageOverride`, without loading their voices.
      * With an engine given in the configuration, those of its voices.
      */
     async getLanguages(): Promise<string[]> {
         // Initializes the engine first, so the voice manager is scoped to the publication's languages
         const voices = await this.speech.getVoices();
-        if (!this.publicationEngine) return [...new Set(voices.map(voice => extractLangRegionFromBCP47(voice.language)[0]))];
+        if (!this.ownsEngine) return [...new Set(voices.map(voice => extractLangRegionFromBCP47(voice.language)[0]))];
         const manager = await WebSpeechVoiceManager.initialize();
         return manager.getBrowserLanguages().map(language => language.code);
     }
 
-    /** The publication's languages, `languageOverride` in place of the primary one when set. */
+    /** The publication's languages, `primaryLanguageOverride` in place of the primary one when set. */
     getPublicationLanguages(): string[] {
-        return this.publicationLanguages(this._settings.languageOverride);
+        return this.publicationLanguages(this._settings.primaryLanguageOverride);
     }
 
     get settings(): Readonly<ReadAloudSettings> {
@@ -445,17 +451,8 @@ export class ReadAloudNavigator {
     async submitPreferences(preferences: ReadAloudPreferences): Promise<void> {
         this._preferences = this._preferences.merging(preferences);
         const old = this.speech.getContentQueue();
-        const previousLanguageOverride = this._settings.languageOverride;
-        const languageOverride = this._preferences.languageOverride ?? this._defaults.languageOverride;
-        // Paused, the rebuilt queue and the new default voice restart the utterance once, on playing again.
-        const pausedForLanguage = !!this.publicationEngine && languageOverride !== previousLanguageOverride && this.speech.getState() === "playing";
-        if (pausedForLanguage) this.speech.pause();
-        await this.speech.submitPreferences(ReadAloudNavigator.speechPreferences(this._preferences, this.navigator.publication.metadata.languages?.[0]));
+        await this.speech.submitPreferences(ReadAloudNavigator.speechPreferences(this._preferences, this.contentLanguages()[0]));
         this._settings = new ReadAloudSettings(this.speech.settings, this._preferences, this._defaults);
-        if (this._settings.languageOverride !== previousLanguageOverride) {
-            await this.publicationEngine?.setLanguages(this.publicationLanguages(this._settings.languageOverride));
-        }
-        if (pausedForLanguage && this.speech.getState() === "paused") this.speech.play();
         if (!this._settings.detachable && this._detached) this.attach();
         // Speech keeps its place in a rebuilt queue only while playing or paused itself, not while stopped here.
         const held = this.pausedBefore ?? this.turning;
@@ -492,13 +489,21 @@ export class ReadAloudNavigator {
     }
 
     private listen() {
-        const on = (type: ReadiumSpeechPlaybackEvent["type"], handler: (event: ReadiumSpeechPlaybackEvent) => void) => {
+        const on = <T extends ReadiumSpeechNavigatorEvent["type"]>(type: T, handler: (event: ReadiumSpeechNavigatorEvent<T>) => void) => {
             this.unsubscribers.push(this.speech.on(type, event => {
                 handler(event);
                 this.notifyState();
             }));
         };
+        on("voiceschanged", () => {
+            // Speech fires it before its submitPreferences() resolves
+            this._settings = new ReadAloudSettings(this.speech.settings, this._preferences, this._defaults);
+            this.listeners.voicesChanged?.();
+        });
+        on("languagefallback", event => this.listeners.languageFallback?.(event.detail.language));
+        on("waiting", () => this.setWaiting(true));
         on("start", event => {
+            this.setWaiting(false);
             // Engines that don't report the voice speaking are taken to use theirs.
             this.spokenVoice = event.detail?.voice ?? this.engine.getCurrentVoice();
             const utterance = this.speech.getCurrentContent();
@@ -515,22 +520,34 @@ export class ReadAloudNavigator {
         on("boundary", event => {
             // Voices listed without boundaries may still send them, but unreliably (e.g. out of order after a pause).
             if (!this.sendsBoundaries()) return;
+            if (event.detail?.name !== "word") return;
+            // A word with nothing on the page, e.g. an inline page number, ends the previous word's highlight.
+            if (!event.detail.locate) {
+                if (event.detail.charLength > 0) {
+                    this.wordHidden = true;
+                    this.decorate();
+                }
+                return;
+            }
             // Some voices report zero-length boundaries, which would highlight the whole element.
-            if (event.detail?.name !== "word" || !event.detail.locate || !event.detail.word?.trim()) return;
+            if (!event.detail.word?.trim()) return;
             const locate = event.detail.locate as LocatorOptions;
             const locator = this.locatorFor(locate);
             if (!locator) return;
             this.wordLocator = locator;
+            this.wordHidden = false;
             this.decorate();
             const word = this.wordPoint(locate);
+            const short = ReadAloudNavigator.withShortContext(locator);
             if (word && this.isHidden(word)) {
                 const center = this.centerPoint();
-                const target = center ? this.pointLocator(center) : locator;
+                const target = center ? this.pointLocator(center) : short;
                 if (target && this.follow(target)) this.turnedInUtterance = true;
             }
-            this.listeners.wordChanged?.(locator, event.detail.word ?? "");
+            this.listeners.wordChanged?.(short, event.detail.word ?? "");
         });
         on("pause", () => {
+            this.setWaiting(false);
             this.clearBreak();
             this.progress.pause();
         });
@@ -574,12 +591,14 @@ export class ReadAloudNavigator {
             }
         });
         on("error", event => {
+            this.setWaiting(false);
             this.clearBreak();
             this.progress.reset();
             this.clearHighlights();
-            this.listeners.error?.(event.detail ?? event);
+            this.listeners.error?.(event.detail);
         });
         on("stop", () => {
+            this.setWaiting(false);
             this.clearBreak();
             this.progress.reset();
             // A unit being loaded replaces the highlights once ready, so they're kept meanwhile.
@@ -698,7 +717,7 @@ export class ReadAloudNavigator {
             failures.forEach(failure => this.listeners.error?.(failure.error));
 
             const ready = this.untilReady();
-            await this.speech.loadGndContent(guided, { language: this.navigator.publication.metadata.languages?.[0] });
+            await this.speech.loadGndContent(guided, { language: this.contentLanguages()[0] });
             if (token !== this.loadToken) return false;
             this.unit = unit;
 
@@ -752,6 +771,7 @@ export class ReadAloudNavigator {
         const href = from.href.split("#")[0];
         const selector = from.locations ? getCssSelector(from.locations) : undefined;
         const quote = from.text?.highlight?.trim().slice(0, 40);
+        const pageQuote = quote && ReadAloudNavigator.collapsed(quote);
         let first = -1;
         let bySelector = -1;
         let byText = -1;
@@ -763,7 +783,7 @@ export class ReadAloudNavigator {
             const selected = selector ? pieces.filter(piece => piece.cssSelector === selector) : [];
             if (selected.some(piece => !quote || piece.text?.highlight?.includes(quote))) return i;
             if (bySelector === -1 && selected.length > 0) bySelector = i;
-            if (byText === -1 && quote && (queue[i].plain ?? "").includes(quote)) byText = i;
+            if (byText === -1 && pageQuote && ReadAloudNavigator.collapsed(resolveUtteranceSourceText(queue[i]) ?? queue[i].plain ?? "").includes(pageQuote)) byText = i;
         }
         if (bySelector !== -1) return bySelector;
         return byText !== -1 ? byText : Math.max(first, 0);
@@ -813,10 +833,10 @@ export class ReadAloudNavigator {
     }
 
     // The index in `queue` of the utterance under the press, or -1.
-    private async pointedIndex(event: FrameClickEvent, queue: ReadiumSpeechUtterance[]): Promise<number> {
+    private async pointedIndex(event: FrameClickEvent, queue: ReadiumSpeechUtterance[], rules: PointedPieceRule[], current?: Locator): Promise<number> {
         const pieces = queue.flatMap((utterance, index) => this.piecesOf(utterance).map(piece => ({ index, locator: this.locatorFor(piece) })))
             .filter((piece): piece is { index: number; locator: Locator } => piece.locator !== undefined);
-        const found = await this.navigator.findPointedPiece?.(event, pieces.map(piece => piece.locator));
+        const found = await this.navigator.findPointedPiece?.(event, pieces.map(piece => piece.locator), rules, current);
         return pieces.find(piece => piece.locator === found)?.index ?? -1;
     }
 
@@ -1003,6 +1023,12 @@ export class ReadAloudNavigator {
             .filter((href): href is string => !!href);
     }
 
+    private setWaiting(isWaiting: boolean) {
+        if (isWaiting === this.isWaiting) return;
+        this.isWaiting = isWaiting;
+        this.listeners.waiting?.(isWaiting);
+    }
+
     private notifyUtterance(utterance = this.speech.getCurrentContent()) {
         if (!utterance) return;
         const locators = this.locatorsOf(utterance);
@@ -1018,6 +1044,8 @@ export class ReadAloudNavigator {
     }
 
     private locatorsOf(utterance: ReadiumSpeechUtterance): Locator[] {
+        // Speech locates an announcement on what it announces, but it has nothing on the page to highlight or follow.
+        if (resolveUtteranceSourceText(utterance) === undefined) return [];
         return this.piecesOf(utterance)
             .map(piece => this.locatorFor(piece))
             .filter((locator): locator is Locator => locator !== undefined);
@@ -1049,7 +1077,25 @@ export class ReadAloudNavigator {
 
     private decorate() {
         this.applyDecorations(UTTERANCE_GROUP, this.utteranceLocators, this._settings.utteranceStyle);
-        this.applyDecorations(WORD_GROUP, this.wordLocator ? [this.wordLocator] : [], this._settings.wordStyle);
+        this.applyDecorations(WORD_GROUP, this.wordLocator && !this.wordHidden ? [ReadAloudNavigator.withShortContext(this.wordLocator)] : [], this._settings.wordStyle);
+    }
+
+    // A word's context can run over its whole element, and anchoring scores every match of the word against it.
+    // Cut to the 32 characters the injectables' vendored text quote anchoring gives its own quotes.
+    private static withShortContext(locator: Locator): Locator {
+        const text = locator.text;
+        if (!text) return locator;
+        return new Locator({
+            href: locator.href,
+            type: locator.type,
+            title: locator.title,
+            locations: locator.locations,
+            text: new LocatorText({
+                before: text.before?.slice(-WORD_CONTEXT_LENGTH),
+                highlight: text.highlight,
+                after: text.after?.slice(0, WORD_CONTEXT_LENGTH),
+            }),
+        });
     }
 
     private applyDecorations(group: string, locators: Locator[], style: ReadAloudDecorationStyle) {
@@ -1237,19 +1283,36 @@ export class ReadAloudNavigator {
         return index === undefined ? undefined : { piece: index, offset: 0 };
     }
 
-    // A word comes as its piece's locate with the text split around it.
+    // A word comes as its offset's locate, quoted with the offset's `before` and the text up to it, and the text after it and the offset's `after`.
     private wordPoint(locate: LocatorOptions): SpokenPoint | undefined {
         const utterance = this.speech.getCurrentContent();
         const text = locate.text;
         if (!utterance || !text) return undefined;
-        const whole = (text.before ?? "") + (text.highlight ?? "") + (text.after ?? "");
+        const before = text.before ?? "";
+        const after = text.after ?? "";
+        const holds = (quote?: LocatorOptions["text"]) => !!quote?.highlight && before.startsWith(quote.before ?? "") && after.endsWith(quote.after ?? "")
+            && before.slice(quote.before?.length ?? 0) + (text.highlight ?? "") + after.slice(0, after.length - (quote.after?.length ?? 0)) === quote.highlight;
         const pieces = this.piecesOf(utterance).filter(piece => piece.cssSelector === locate.cssSelector);
-        const piece = pieces.find(piece => piece.text?.highlight === whole) ?? pieces.find(piece => !piece.text?.highlight);
+        const piece = pieces.find(piece => holds(piece.text)) ?? pieces.find(piece => !piece.text?.highlight);
         const index = piece && this.watchedPieces.get(piece);
         if (index === undefined) return undefined;
         // Speech trims a whole element's text, where the document's may start with whitespace.
         const lead = piece!.text?.highlight ? 0 : Number(/^\s/.test(this.lines[index]?.text ?? ""));
-        return { piece: index, offset: lead + ReadAloudNavigator.collapsed(text.before ?? "").length };
+        // In a whole element, the word's quote counts from its run (e.g. after an abbreviation), found in the document's text nearest
+        // where `offsets` starts it, as that leaves out text of other nodes, like a footnote reference.
+        const run = piece!.text?.highlight ? undefined : utterance.offsets?.find(offset => offset.locate.cssSelector === locate.cssSelector && holds(offset.locate.text));
+        let start = lead;
+        if (run) {
+            const line = ReadAloudNavigator.collapsed(this.lines[index]?.text ?? "");
+            const quote = ReadAloudNavigator.collapsed(run.locate.text!.highlight!);
+            let found = -1;
+            for (let i = line.indexOf(quote); i >= 0; i = line.indexOf(quote, i + 1)) {
+                if (found < 0 || Math.abs(i - run.start) < Math.abs(found - run.start)) found = i;
+            }
+            start = found >= 0 ? found : lead + run.start;
+        }
+        const within = (run?.locate.text ?? piece!.text)?.before?.length ?? 0;
+        return { piece: index, offset: start + ReadAloudNavigator.collapsed(before.slice(within)).length };
     }
 
     // A piece's text, taken from the document when the piece is a whole element given without it.
@@ -1275,11 +1338,12 @@ export class ReadAloudNavigator {
         const highlight = piece && this.pieceText(piece, point.piece);
         if (!piece || !highlight) return undefined;
         const at = ReadAloudNavigator.rawOffset(highlight, point.offset);
-        return this.locatorFor({
+        const locator = this.locatorFor({
             ...piece,
             domRange: undefined,
             text: { before: highlight.slice(0, at), highlight: highlight.slice(at, at + 1), after: highlight.slice(at + 1) },
         });
+        return locator && ReadAloudNavigator.withShortContext(locator);
     }
 
     // Times the turn to the next line or column to follow, for voices without word boundaries.
@@ -1360,20 +1424,31 @@ export class ReadAloudNavigator {
         return this.navigator.layout === Layout.reflowable ? Layout.reflowable : Layout.scrolled;
     }
 
-    // The override comes first, in place of the metadata's primary language it corrects.
-    private publicationLanguages(languageOverride: string | null): string[] {
+    // The metadata's languages, else the reader's, as voices fall back to it.
+    private contentLanguages(): string[] {
         const languages = this.navigator.publication.metadata.languages ?? [];
-        return languageOverride ? [languageOverride, ...languages.slice(1)] : languages;
+        return languages.length ? languages : [navigator.languages?.[0] ?? "en"];
+    }
+
+    // The reader's too, so speech can tell when none of the publication's has a voice.
+    private scopedLanguages(languages: string[]): string[] | undefined {
+        return languages.length ? [...new Set([...languages, ...(navigator.languages ?? [])])] : undefined;
+    }
+
+    // The override comes first, in place of the metadata's primary language it corrects.
+    private publicationLanguages(primaryLanguageOverride: string | null): string[] {
+        const languages = this.navigator.publication.metadata.languages ?? [];
+        return primaryLanguageOverride ? [primaryLanguageOverride, ...languages.slice(1)] : languages;
     }
 
     // Speech knows nothing of pages and spreads, so it never auto-pauses at them itself.
-    private static speechPreferences(preferences: IReadAloudPreferences, metadataLanguage?: string): SpeechPreferences {
-        const { autoPause, languageOverride, startInViewport, keepCentered, detachable, readFromPointer, utteranceStyle, wordStyle, ...speech } = preferences;
+    private static speechPreferences(preferences: IReadAloudPreferences, contentLanguage: string): SpeechPreferences {
+        const { autoPause, primaryLanguageOverride, startInViewport, keepCentered, detachable, readFromPointer, utteranceStyle, wordStyle, ...speech } = preferences;
         const ownScope = autoPause === ReadAloudAutoPause.page || autoPause === ReadAloudAutoPause.spread;
         return new SpeechPreferences({
             ...speech,
             autoPause: ownScope ? ReadAloudAutoPause.none : autoPause,
-            languageOverrides: languageOverride && metadataLanguage ? { [metadataLanguage]: languageOverride } : null
+            languageOverrides: primaryLanguageOverride ? { [contentLanguage]: primaryLanguageOverride } : null
         });
     }
 

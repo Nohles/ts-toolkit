@@ -1,11 +1,5 @@
 {
-  "role": [
-    "video"
-  ],
+  "role": ["video"],
   "videoref": "lamp-mechanism.mp4",
-  "description": {
-    "text": {
-      "plain": "The lamp mechanism rotating at dusk"
-    }
-  }
+  "name": "The lamp mechanism rotating at dusk"
 }

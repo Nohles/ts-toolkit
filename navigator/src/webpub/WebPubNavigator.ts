@@ -1,8 +1,9 @@
 import { Feature, Link, Locator, LocatorText, Publication, ReadingProgression, LocatorLocations, Timeline, TimelineItem, getCssSelector, getHtmlId } from "@readium/shared";
+import { decodeFragmentComponent } from "@readium/helpers";
 import { VisualNavigator, VisualNavigatorViewport, ProgressionRange, KeyboardPeripheralEventData } from "../Navigator.ts";
 import { Configurable } from "../preferences/Configurable.ts";
 import { WebPubFramePoolManager } from "./WebPubFramePoolManager.ts";
-import { BasicTextSelection, CommsEventKey, ContextMenuEvent, DecorationActivatedEvent, DecorationPointerEnterData, DecorationPointerLeaveData, FrameClickEvent, KeyboardPeripheralEvent, ModuleName, SuspiciousActivityEvent, TextLayout, PointedPieceRequest, PointedPieceResponse, WebPubModules } from "@readium/navigator-html-injectables";
+import { BasicTextSelection, CommsEventKey, ContextMenuEvent, DecorationActivatedEvent, DecorationPointerEnterData, DecorationPointerLeaveData, FrameClickEvent, KeyboardPeripheralEvent, ModuleName, SuspiciousActivityEvent, TextLayout, PointedPieceRequest, PointedPieceResponse, PointedPieceRule, WebPubModules } from "@readium/navigator-html-injectables";
 import * as path from "path-browserify";
 import { WebPubFrameManager } from "./WebPubFrameManager.ts";
 import { Decoration, DecorableNavigator, OnDecorationActivatedEvent, OnDecorationPointerEnterEvent, OnDecorationPointerLeaveEvent, DecorationObserver, DecoratorConfig, decorationsEqual, resolveDecorationForWire, supportsDecorationStyle as canRenderDecorationStyle, DecorationStyleType } from "../decorations/index.ts";
@@ -49,6 +50,8 @@ export interface WebPubNavigatorListeners {
 
 // Expired comms callbacks are dropped, never called.
 const POINTED_PIECE_TIMEOUT = 1000;
+// Placeholder origin so URL can normalize in-document link fragments.
+const BASE = "https://navigator.invalid/";
 
 const defaultListeners = (listeners: WebPubNavigatorListeners): WebPubNavigatorListeners => ({
     frameLoaded: listeners.frameLoaded || (() => {}),
@@ -213,7 +216,7 @@ export class WebPubNavigator extends VisualNavigator implements Configurable<Web
             this._keyboardPeripherals,
             (href) => this.pub.timeline.segmentsForHref(href)
                 .flatMap(item => item.references)
-                .map(ref => { const h = ref.indexOf('#'); return h >= 0 ? ref.slice(h + 1) : ''; })
+                .map(ref => { const h = ref.indexOf('#'); return h >= 0 ? decodeFragmentComponent(ref.slice(h + 1)) : ''; })
                 .filter(Boolean),
             [...this._decorationResizeSelectors]
         );
@@ -362,7 +365,7 @@ export class WebPubNavigator extends VisualNavigator implements Configurable<Web
                         const origHref = element.attributes.getNamedItem("href")?.value!;
                         if (origHref.startsWith("#")) {
                             if (!this._navigationLocked) this.go(this.currentLocation.copyWithLocations({
-                                fragments: [origHref.substring(1)]
+                                fragments: [new URL(origHref, BASE).hash.slice(1)]
                             }), false, () => { });
                         } else if(
                             origHref.startsWith("mailto:") ||
@@ -393,9 +396,12 @@ export class WebPubNavigator extends VisualNavigator implements Configurable<Web
                                     }
                                 }
 
-                                const link = this.pub.readingOrder.findWithHref(hrefToCheck);
+                                const link = this.pub.readingOrder.findWithHref(hrefToCheck.split("#")[0]);
                                 if (link) {
-                                    if (!this._navigationLocked) this.goLink(link, false, () => { });
+                                    const fragment = new URL(origHref, BASE).hash.slice(1);
+                                    if (!this._navigationLocked) this.go(fragment
+                                        ? link.locator.copyWithLocations({ fragments: [fragment] })
+                                        : link.locator, false, () => { });
                                 } else {
                                     console.warn(`Internal link not found in readingOrder: ${hrefToCheck}`);
                                     this.listeners.handleLocator(new Link({
@@ -685,10 +691,11 @@ export class WebPubNavigator extends VisualNavigator implements Configurable<Web
     }
 
     /**
-     * Returns the first of `pieces` under the point of `event`, else the first containing the element it targets,
+     * Returns the first of `pieces` starting in the container `rules` resolve the element `event` targets to, if any,
+     * else the innermost under its point, else the innermost containing that element,
      * in the resource of the frame it comes from. Undefined when none does.
      */
-    public async findPointedPiece(event: FrameClickEvent, pieces: Locator[]): Promise<Locator | undefined> {
+    public async findPointedPiece(event: FrameClickEvent, pieces: Locator[], rules?: PointedPieceRule[], current?: Locator): Promise<Locator | undefined> {
         const frames = this.framePool.currentFrames.filter(f => !!f) as WebPubFrameManager[];
         const i = frames.findIndex(frame => frame.source === event.targetFrameSrc);
         const href = i >= 0 ? this.viewport.readingOrder[i] : undefined;
@@ -706,7 +713,9 @@ export class WebPubNavigator extends VisualNavigator implements Configurable<Web
                 cssSelector: event.cssSelector!,
                 x: event.x,
                 y: event.y,
-                pieces: candidates.map(piece => [piece.text?.serialize(), getCssSelector(piece.locations)])
+                pieces: candidates.map(piece => [piece.text?.serialize(), getCssSelector(piece.locations)]),
+                rules,
+                current: current?.href.split("#")[0] === href ? [current.text?.serialize(), getCssSelector(current.locations)] : undefined
             };
             // The reply is posted before the ack, so a pending request on ack got no reply.
             const sent = frames[i].msg?.send("pointed_piece", request, () => resolve(-1));
@@ -814,11 +823,14 @@ export class WebPubNavigator extends VisualNavigator implements Configurable<Web
         this.notifyViewportChange(this.listeners.viewportChanged);
         this.listeners.positionChanged(this.currentLocation);
         const locatorForTimeline = progression.fragmentId
-            ? this.currentLocation.copyWithLocations({ fragments: [`#${progression.fragmentId}`] })
+            ? this.currentLocation.copyWithLocations({ fragments: [encodeURIComponent(progression.fragmentId)] })
             : this.currentLocation;
         this._visibleFragmentIds = progression.visibleFragmentIds ?? [];
         this._notifyTimelineChange(locatorForTimeline);
+        const previousFrames = this._cframes;
         await this.framePool.update(this.pub, this.currentLocation, this.determineModules());
+        // The pool can rebuild the shown frame, e.g. when CSS changed while it was loading
+        if (this._cframes.some((f, i) => f && f !== previousFrames[i])) this.attachListener();
     }
 
     goBackward(_animated: boolean, cb: (ok: boolean) => void): void {
@@ -899,8 +911,8 @@ export class WebPubNavigator extends VisualNavigator implements Configurable<Web
                         // so anchor previous/next on the two ends of the visible run instead of
                         // on `item` itself.
                         const ids = this._visibleFragmentIds;
-                        let first = (ids.length ? target.locate(this.currentLocation.copyWithLocations({ fragments: [`#${ids[0]}`] })) : undefined) ?? item;
-                        const last = (ids.length ? target.locate(this.currentLocation.copyWithLocations({ fragments: [`#${ids[ids.length - 1]}`] })) : undefined) ?? item;
+                        let first = (ids.length ? target.locate(this.currentLocation.copyWithLocations({ fragments: [encodeURIComponent(ids[0])] })) : undefined) ?? item;
+                        const last = (ids.length ? target.locate(this.currentLocation.copyWithLocations({ fragments: [encodeURIComponent(ids[ids.length - 1])] })) : undefined) ?? item;
                         // The current resource's own bare-href container(s) have no DOM anchor,
                         // so they never appear among visible fragment ids. Only when scrollTop is
                         // actually 0 (untracked content can precede the first fragment, and
