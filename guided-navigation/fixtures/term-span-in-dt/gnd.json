@@ -1,0 +1,18 @@
+{
+  "role": ["glossary"],
+  "children": [
+    {
+      "role": ["term"],
+      "id": "lens",
+      "text": {
+        "plain": "Lens"
+      }
+    },
+    {
+      "role": ["definition"],
+      "text": {
+        "plain": "A piece of glass that focuses light."
+      }
+    }
+  ]
+}

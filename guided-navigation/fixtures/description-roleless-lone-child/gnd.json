@@ -1,0 +1,16 @@
+{
+  "role": ["list"],
+  "children": [
+    {
+      "role": ["listItem"],
+      "children": [
+        {
+          "description": "Sidebar",
+          "text": {
+            "plain": "One."
+          }
+        }
+      ]
+    }
+  ]
+}

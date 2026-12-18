@@ -1,0 +1,16 @@
+{
+  "role": ["blockquote"],
+  "children": [
+    {
+      "role": ["blockquote"],
+      "children": [
+        {
+          "role": ["paragraph"],
+          "text": {
+            "plain": "The light must never go out."
+          }
+        }
+      ]
+    }
+  ]
+}

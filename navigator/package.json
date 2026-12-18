@@ -1,6 +1,6 @@
 {
   "name": "@nohles/readium-navigator",
-  "version": "2.14.0-nohles.2",
+  "version": "2.19.1-nohles.1",
   "type": "module",
   "description": "Next generation SDK for publications in Web Apps",
   "author": "readium",
@@ -55,12 +55,12 @@
     "@readium/helpers": "workspace:*",
     "@readium/navigator-html-injectables": "workspace:*",
     "@readium/shared": "workspace:*",
-    "@readium/speech": "^0.18.0"
+    "@readium/speech": "^0.27.0"
   },
   "devDependencies": {
     "@readium/css": "^2.0.5",
     "@types/path-browserify": "^1.0.3",
-    "css-selector-generator": "^3.8.0",
+    "css-selector-generator": "^3.9.4",
     "jsdom": "26.1.0",
     "path-browserify": "^1.0.1",
     "rimraf": "^6.1.3",

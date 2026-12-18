@@ -1,0 +1,18 @@
+{
+  "children": [
+    {
+      "role": ["paragraph"],
+      "text": {
+        "language": "de",
+        "plain": "Text."
+      }
+    },
+    {
+      "role": ["paragraph"],
+      "text": {
+        "language": "fr",
+        "plain": "Un chat."
+      }
+    }
+  ]
+}

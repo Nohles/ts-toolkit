@@ -1,75 +1,52 @@
 {
   "children": [
     {
+      "role": ["paragraph"],
+      "text": {
+        "language": "en",
+        "plain": "The light passes through a Fresnel lens at the top.",
+        "ssml": "The light passes through a <readium:glossref id=\"glossref1\" /> at the top."
+      },
       "children": [
         {
+          "role": ["glossref"],
           "id": "glossref1",
+          "text": {
+            "plain": "Fresnel lens"
+          },
           "children": [
             {
-              "children": [
-                {
-                  "role": [
-                    "term"
-                  ],
-                  "text": {
-                    "plain": "Fresnel lens"
-                  }
-                }
-              ]
+              "role": ["term"],
+              "text": {
+                "plain": "Fresnel lens"
+              }
             },
             {
-              "role": [
-                "definition"
-              ],
+              "role": ["definition"],
               "text": {
                 "plain": "A compact lens for focusing light."
               }
             }
-          ],
-          "role": [
-            "glossref"
-          ],
-          "text": {
-            "plain": "Fresnel lens"
-          },
-          "textref": "#fresnel-lens"
+          ]
         }
-      ],
-      "role": [
-        "paragraph"
-      ],
-      "text": {
-        "plain": "The light passes through a at the top.",
-        "ssml": "The light passes through a <readium:glossref id=\"glossref1\" /> at the top.",
-        "language": "en"
-      }
+      ]
     },
     {
+      "role": ["glossary"],
       "children": [
         {
+          "role": ["term"],
           "id": "fresnel-lens",
-          "children": [
-            {
-              "role": [
-                "term"
-              ],
-              "text": {
-                "plain": "Fresnel lens"
-              }
-            }
-          ]
+          "text": {
+            "plain": "Fresnel lens"
+          }
         },
         {
-          "role": [
-            "definition"
-          ],
+          "role": ["definition"],
           "text": {
             "plain": "A compact lens for focusing light."
           }
         }
-      ],
-      "role": [
-        "glossary"
       ]
     }
   ]

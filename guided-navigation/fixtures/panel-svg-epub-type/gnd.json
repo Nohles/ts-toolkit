@@ -1,0 +1,10 @@
+{
+  "role": ["body"],
+  "children": [
+    {
+      "role": ["image", "panel"],
+      "textref": "#css(svg)",
+      "name": "Panel 1"
+    }
+  ]
+}

@@ -14,8 +14,11 @@ await navigator.load();
 
 const readAloud = new ReadAloudNavigator(navigator, {
   stateChanged: (state) => {},
+  waiting: (isWaiting) => {},
   utteranceChanged: ({ text, locators }) => {},
   wordChanged: (locator, word) => {},
+  voicesChanged: () => {},
+  languageFallback: (language) => {},
   error: (error) => {}
 }, {
   preferences: { rate: 1.2 },
@@ -23,7 +26,9 @@ const readAloud = new ReadAloudNavigator(navigator, {
 });
 ```
 
-It speaks with `@readium/speech`'s `WebSpeechEngine`, with the voices of the publication's languages.
+It speaks with `@readium/speech`'s `WebSpeechEngine`, with the voices of the publication's languages and the reader's.
+
+`error` receives an `ErrorEventDetail` when the engine fails to speak, its `recoverable` being `true` when the engine never reached its server or API, e.g. offline, or what was thrown when a resource can't be loaded for reading.
 
 An utterance can run across several resources, for instance a sentence continuing on the next page of a fixed layout, so `utteranceChanged` receives one locator per resource.
 
@@ -58,7 +63,28 @@ const readAloud = new ReadAloudNavigator(navigator, listeners, {
 });
 ```
 
-The engine is used as given: its voices aren't limited to the publication's languages. See [`@readium/speech`](https://github.com/readium/speech)'s documentation for its engines and their options, including falling back from one to another.
+The engine is used as given: its voices aren't limited to the publication's languages. See [`@readium/speech`](https://github.com/readium/speech)'s documentation for its engines and their options, including falling back from one to another, or speaking each language with a different one.
+
+When playback is asked for, an engine may not have the utterance's audio yet, e.g. while a speech server synthesizes it: the `waiting` listener is then called with `true`. The utterance's start ends the wait, as does a pause, a stop or an error, and calls it with `false`. See [`"waiting"` events](https://github.com/readium/speech/blob/main/docs/Playback.md#waiting-events) in `@readium/speech`'s documentation.
+
+## Customizing announcements and sentences
+
+The `contextualizationOverrides` and `segmentationOverrides` configurations are given to `@readium/speech` as they are, and set once, when the `ReadAloudNavigator` is created:
+
+```ts
+const readAloud = new ReadAloudNavigator(navigator, listeners, {
+  // Rewords the announcement of a figure without a label
+  contextualizationOverrides: {
+    contextualizations: { figure: { inline: { unlabelled: "Illustration." } } }
+  },
+  // Abbreviations that don't end a sentence, added to the built-in ones
+  segmentationOverrides: {
+    suppressions: { en: ["Fig."] }
+  }
+});
+```
+
+A custom `segmenter` is given only the `suppressions` of this configuration: apply `builtInSuppressions` in it to keep the built-in ones. See [`contextualizationOverrides`](https://github.com/readium/speech/blob/main/docs/Playback.md#contextualizationoverrides) and [`segmentationOverrides`](https://github.com/readium/speech/blob/main/docs/Playback.md#segmentationoverrides) in `@readium/speech`'s documentation.
 
 ## Playback
 
@@ -73,11 +99,24 @@ readAloud.state;               // "idle" | "loading" | "ready" | "playing" | "pa
 await readAloud.destroy();
 ```
 
-Voices are listed with `getVoices()`, and set with the `voice` preference. `getLanguages()` lists the base languages voices can be had in, for instance to pick a `languageOverride`: with the default engine, those of every voice of the browser, without loading the voices of languages other than the publication's. `getPublicationLanguages()` returns the publication's languages as voices are loaded for them, with `languageOverride` in place of the primary one.
+Voices are listed with `getVoices()`, and set with the `voice` preference. `getLanguages()` lists the base languages voices can be had in, for instance to pick a `primaryLanguageOverride`: with the default engine, those of every voice of the browser, without loading the voices of languages other than the publication's. `getPublicationLanguages()` returns the publication's languages as voices are loaded for them, with `primaryLanguageOverride` in place of the primary one.
 
 ### Reading from a click or tap
 
 `readFromPointer(event)` starts reading from the utterance under a click or tap in a displayed resource. Call it from the navigator's `tap` and `click` listeners while reading aloud is on. It loads the pressed resource when it isn't the one being read, for instance after pausing and turning pages.
+
+Some content is read from its start rather than from the pressed utterance: a figure, unless the press is on its caption, and math, always; a table, an epigraph, a pullquote, a quote with a `footer` attribution and a definition, from its term, unless it's the one being played. Change this with the `readFromPointerRules` configuration. A rule matches elements by their [guided navigation role](https://github.com/readium/guided-navigation/blob/main/schema/roles.schema.json), narrowed by an optional CSS `selector`. Each rule gives a target when `idle` (ready or paused), when `playing`, and optionally when `active`, i.e. playing an utterance in that element. From the pressed element outwards, the first rule matching an element decides, and the outermost `container` is read from its start:
+
+```ts
+const readAloud = new ReadAloudNavigator(navigator, listeners, {
+  readFromPointerRules: [
+    ...defaultReadFromPointerRules,
+    { role: "aside", idle: "container", playing: "container", active: "exact" }
+  ]
+});
+```
+
+An empty list reads from the pressed utterance everywhere.
 
 It resolves `false`, leaving playback untouched, when the `readFromPointer` preference is off, or the press is on a link or another interactive element, on empty space, or on content that isn't read aloud. Handle the event as usual then:
 
@@ -141,8 +180,8 @@ It has the preferences of `@readium/speech` (`rate`, `pitch`, `volume`, `verbosi
 
 - `pauseDuration`: as in `@readium/speech`, the pause between utterances, also kept when playback moves on to the next resource or page, or resumes as the reader turns to it after an auto-pause, counted from the end of the previous utterance or the turn. Resuming with `play()`, `next()` or `previous()` doesn't wait.
 - `autoPause`: in addition to speech's `"none"`, `"utterance"` and `"block"`, `"page"` pauses on reaching another page, and `"spread"` on reaching another spread, with the first utterance there highlighted. In reflowable publications, `"page"` pauses on reaching the next set of columns or the next resource, and `"spread"` doesn't apply. Neither has an effect when scrolled. In fixed-layout publications, with any value but `"none"`, playback pauses before reaching a page that isn't displayed, without turning to it, and resumes once the reader moves on to the next page or spread, however they get there. Other moves leave it paused. With one page displayed, `"spread"` pauses at every page, as `"page"` does. After any auto-pause, `next()` and `previous()` resume playback, `next()` from the highlighted utterance when it hasn't been spoken yet; after `pause()`, they stay paused.
-- `voice`: a voice id (`getVoiceId(voice)`: a voice's `voiceURI`, or `identifier` for a server voice) for all content, or one per language, e.g. `{ en: "…", fr: "…" }`. Content in a language without one is spoken with the engine's voice, which `settings.voice` falls back to, as in `@readium/speech`: unset or a record without the engine voice's language, it gets an entry for it, e.g. `{ en: "…" }`, so submitting it back keeps other languages following their own. The default engine picks its voice in the publication's language, so the publication's voice is always `settings.voice`'s entry for the publication's language.
-- `languageOverride`: the BCP 47 tag of the language the publication is actually in, when its metadata's primary language is wrong, `null` by default. Content in the metadata's primary language is spoken in it instead, and the voices, their `getVoices()` ranking and the default voice follow it. Content in other languages is left as is.
+- `voice`: a voice id (`getVoiceId(voice)`: a voice's `voiceURI`, or `identifier` for a server voice) for all content, or one per language, e.g. `{ en: "…", fr: "…" }`. Content in a language without one is spoken with a voice picked for its language, as in `@readium/speech`: `settings.voice` has a voice for each of the publication's languages, and those of the content loaded, before any is set, e.g. `{ en: "…", fr: "…" }`. They're picked once the engine has its voices, and again when the `voice` preference, `primaryLanguageOverride` or the engine's voices change: the `voicesChanged` listener is called each time. When no voice is found for a language, its content is spoken with another voice, and the `languageFallback` listener is called once with the language.
+- `primaryLanguageOverride`: the BCP 47 tag of the language the publication is actually in, when its metadata's primary language is wrong or missing, `null` by default. Content in the metadata's primary language, or in the reader's when the metadata has none, is spoken in it instead, and the voices, their `getVoices()` ranking and the default voice follow it. Content in other languages is left as is.
 - `startInViewport`: whether `play()` without a locator, when idle, starts at the first utterance starting in view rather than at the start of the resource, `false` by default. When none starts in view, it starts at the one going on at the top. It has no effect in fixed-layout publications.
 - `keepCentered`: whether, when scrolled, the spoken line is kept in the middle of the frame rather than followed once it goes out of view, `false` by default.
 - `detachable`: whether the reader can move away while reading aloud, `true` by default. See [Moving away while reading](#moving-away-while-reading).

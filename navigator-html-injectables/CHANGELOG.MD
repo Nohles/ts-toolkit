@@ -3,7 +3,76 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and versions follow `MAJOR.MINOR.PATCH`, but breaking changes can ship in minor versions (marked **Breaking:**). Patch versions never contain breaking changes.
+
+## [2.11.3] – 2026-12-10
+
+### Changed
+
+- Republished against `@readium/guided-navigation@1.7.0`/`@readium/shared@2.11.0`
+
+## [2.11.2] – 2026-12-03
+
+### Changed
+
+- Republished against `@readium/guided-navigation@1.6.0`/`@readium/shared@2.10.0`
+
+## [2.11.1] – 2026-11-24
+
+### Changed
+
+- Republished against `@readium/guided-navigation@1.5.0`
+
+## [2.11.0] – 2026-11-17
+
+### Added
+
+- `pointed_piece` takes `rules`, of type `PointedPieceRule`, to resolve the pressed element to a container whose first piece is returned, matched by Guided Navigation role and an optional CSS selector, and the `current` piece, for rules that apply while it plays in that container
+
+### Changed
+
+- `pointed_piece` returns the innermost piece under the point, or containing the pressed element, instead of the first, so a piece nested in a larger one is found
+- Depends on `@readium/guided-navigation`
+
+## [2.10.2] – 2026-11-10
+
+### Fixed
+
+- Decorations with `layout: bounds` or `width: bounds` whose text is split across the layout are drawn per part, instead of as one box covering all parts and the space between them, or only the first part with `width: page`
+- The `rect` of a decoration's activation and hover events is the box of the part under the pointer when its text is split across the layout, instead of one rect covering all parts
+- Decorations holding a whole multi-column element, such as one located by its selector, no longer draw, mask or react to the pointer over the box of that element, which covers all its columns and the space between them
+
+## [2.10.1] – 2026-11-06
+
+### Fixed
+
+- A locator's HTML id fragment is percent-decoded before looking up its element, so percent-encoded ids, such as non-ASCII ones, are found
+- Taps, clicks and the first visible locator no longer throw in frames where the injected CSS selector generator can't run, e.g. without `allow-scripts` or under a CSP
+
+## [2.10.0] – 2026-11-04
+
+### Added
+
+- `thickness` (CSS pixels) and `lineStyle` (`solid`, `dashed`, `dotted`, `wavy`) on built-in decoration styles, so nested decorations of the same type can be told apart without relying on color. A wavy `strikethrough` with `layout: bounds` is drawn solid. On `textColor`, `thickness` thickens the text, except in WebKit
+
+### Changed
+
+- `expand` on an `underline` decoration also moves the line away from the text, as it already did with `layout: bounds`
+- The lines of `underline` and `highlightUnderline` decorations drawn over the page sit just outside the text instead of inside it, so thicker lines grow away from the text, as with the CSS Highlight API
+
+### Fixed
+
+- `expand` is now applied in CSS pixels when the document is zoomed in Blink, instead of shrinking with the zoom level
+- `outline` decorations with `width: page` or `width: viewport` are no longer clipped at the viewport edges when the document is zoomed in Blink
+- Decorations drawn over the page draw one box per line when the text contains inline elements such as `sup` or `code`, instead of overlapping boxes per element, notably in vertical writing
+- `outline` and `highlightUnderline` decorations no longer draw a separate box around ruby annotations, as `underline` and `strikethrough` already did
+- `underline` and `strikethrough` decorations drawn over the page include images and other content without text, instead of leaving them out
+- `underline` and `strikethrough` lines drawn over the page keep the position of the surrounding text past raised elements such as `sup`, and images, as CSS text decorations do
+- In vertical-rl pages whose root element isn't positioned, decorations drawn over the page sit on their text instead of being shifted by the document's scrollable width, and `mask` decorations cover the whole document
+- `outline` decorations are drawn in WebKit in vertical-rl
+- `underline` and `highlightUnderline` decorations are drawn in Chromium in vertical Japanese and Korean documents
+- Dotted lines are drawn dotted in WebKit on high-density screens, where its dotted borders could be painted solid depending on their length
+- `textColor` decorations with Bounds layout or width color their text in right-to-left documents
 
 ## [2.9.2] – 2026-10-23
 

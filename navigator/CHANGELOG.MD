@@ -3,7 +3,129 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and versions follow `MAJOR.MINOR.PATCH`, but breaking changes can ship in minor versions (marked **Breaking:**). Patch versions never contain breaking changes.
+
+## [2.19.1-nohles.1] – 2026-12-17
+
+### Changed
+
+- Preserve terminal frame disposal, late-load guards and bounded EPUB frame and position lookups on Navigator 2.19.1.
+
+## [2.19.1] – 2026-12-11
+
+### Fixed
+
+- `isPlaying` on `WebAudioEngine` and `AudioNavigator` no longer gets stuck at `true` when `pause()` or `stop()` comes right after `play()`, which made later `play()` calls do nothing
+- When pitch preservation runs through Web Audio, playback no longer starts anyway after a `pause()` or `stop()` that comes right after `play()` or while a playback-rate change reloads the track
+
+## [2.19.0] – 2026-12-10
+
+### Changed
+
+- Read aloud uses `@readium/speech` 0.27: a table's header rows are announced as "Header:" and its footer rows as "Footer:", cells spanning several columns or rows are matched to the right column header, a row header spanning several rows is read in each of them, and footer cells are read without a column header. The new `kind` entry of `contextualizationOverrides` changes that wording
+
+### Fixed
+
+- Changing an extraction-affecting read-aloud preference while a node is read in several parts resumes at that part instead of the node's start, if the node is still read in as many parts
+- `AudioNavigator` no longer reports a pause when a track ends and the next one plays automatically
+- Pausing or stopping `AudioNavigator` while a track loads — after a track ends, during `go()`, or from a load-completion listener (`trackLoaded`, `timelineItemChanged`, `positionChanged`) — keeps it paused instead of playing once the track finishes loading, and calls the `pause` listener right away
+- `AudioNavigator` calls the `pause` listener when it was playing and loading or seeking the next track fails
+- `AudioNavigator.play()` while a track loads calls the `play` listener right away, starts playback once loaded (including on Safari and iOS Safari), and resumes position updates
+- `AudioNavigator.isPlaying` is `true`, and `isPaused` `false`, while a track loads that will play once loaded, e.g. during an automatic track change
+- `trackEnded` listeners can now stop or start playback by calling `pause()`, `play()`, or toggling `autoPlay` (including alongside `go()`)
+- `AudioNavigator.isPaused` and `WebAudioEngine.isPaused()` stay `true` once another track loads after a pause, e.g. from a `trackEnded` listener or before `go()`
+- `play()` and `pause()` during overlapping `go()` calls, or a `go()` before the initial track finishes loading, apply to the newest navigation instead of being undone by an earlier load
+- Tracks without a finite duration (such as live or unfinalized MSE streams) now finish loading without stalling on a seek, and report the position they are actually at
+
+## [2.18.0] – 2026-12-04
+
+### Added
+
+- `waiting` read-aloud listener, called with `true` when playback is asked for but the engine doesn't have the utterance's audio yet, e.g. while a speech server synthesizes it, and with `false` once the wait ends
+
+### Changed
+
+- Read aloud uses `@readium/speech` 0.26: descriptions are announced at the `"most"` verbosity and can be skipped, and an image, figure or table whose caption holds more than text, e.g. a note reference, is announced before its caption is read. A node's name and description are spoken only when the verbosity announces its role, and a name read in place of a heading's or link's content, e.g. from `aria-label`, stands for all of it. A note or page break at the very start of its block is read before the block, and with `interruptions` set to `"inline"`, notes and page breaks are read as utterances of their own where they stand
+- **Breaking:** in `contextualizationOverrides`, the catalog entry for a node's description is `accessibleDescription`, no longer `description`, and the `{{ description }}` placeholder is `{{ name }}`
+
+### Fixed
+
+- An utterance starting with a link or other inline element highlights its paragraph, instead of that element alone
+- A note, bibliography entry or definition without text of its own on the page is no longer highlighted in its reference's text
+- With a `SpeechServerEngine`, pausing while an utterance is synthesized pauses it, and a prefetched utterance arriving while paused no longer resumes playback
+
+## [2.17.0] – 2026-11-25
+
+### Changed
+
+- Read aloud uses `@readium/speech` 0.24: comics panels, panel groups, speech bubbles and sounds are announced, and a node's description is read after its announcement and before its content, instead of after its content
+- `wordChanged` gives the word with up to 32 characters of text before and after it
+
+### Fixed
+
+- A spoken word in a sentence its element repeats, e.g. "He ran. He ran.", is highlighted where it's read, instead of in the first sentence
+
+## [2.16.1] – 2026-11-20
+
+### Fixed
+
+- An announcement, e.g. of a heading, is no longer highlighted or followed, as it has nothing on the page
+
+## [2.16.0] – 2026-11-20
+
+### Added
+
+- `readFromPointerRules` read-aloud configuration, with `defaultReadFromPointerRules` and the `ReadFromPointerRule` type, telling which content `readFromPointer()` reads from its start rather than from the pressed utterance, by Guided Navigation role and an optional CSS selector, when idle, playing, or playing in that content
+- `interruptionValues` is exported, the values each role in the `interruptions` read-aloud preference takes, `"never"`, `"inline"` and `"after"`
+- `ReadiumSpeechPlaybackEvent`, `ReadiumSpeechPlaybackEventDetails` and `ReadiumSpeechBoundaryDetail` are exported, to type a listener given to `ReadiumSpeechPlaybackEngine`'s `on()`
+- `contextualizationOverrides` and `segmentationOverrides` read-aloud configurations, given to `@readium/speech` as they are, to reword announcements and change how sentences are split. `builtInSuppressions` and the `ContextualizationOverrides`, `SegmentationOverrides` and `SentenceSegmenter` types are exported
+- `ErrorEventDetail` is exported, what the `error` read-aloud listener receives when the engine fails to speak
+- `substitutions` read-aloud configuration, given to `@readium/speech` as it is, to change how ASCII imitations of symbols, e.g. "(c)", are read, a `null` rule removing a built-in one. `builtInSubstitutions` and the `SubstitutionTable` and `SubstitutionRule` types are exported
+- `AudioMediaElementSetup` is exported, the type of the `mediaElementSetup` audio navigator configuration
+
+### Changed
+
+- `readFromPointer()` reads a figure, unless the press is on its caption, and math from their start. It reads a table, an epigraph, a pullquote, a quote with a `footer` attribution and a definition, from its term, from their start too, unless that content is the one being played
+- `readFromPointer()` starts from the innermost utterance under the press, so an utterance nested in a larger one is the one read
+- `findPointedPiece()` on `EpubNavigator` and `WebPubNavigator` takes optional `rules` and `current` arguments
+- Read aloud uses `@readium/speech` 0.21: a figure is labelled only by `aria-label`, `aria-labelledby` or `aria-describedby`, announced as "Figure: {{ description }}", and an unlabelled one is now announced too, as "Figure.". Its `<figcaption>` no longer labels it but is read as content
+- **Breaking:** the `languageOverride` read-aloud preference is renamed `primaryLanguageOverride`, as it corrects the publication's primary language, not an entry of `@readium/speech`'s `languageOverrides`
+- **Breaking:** `on()` on the re-exported `ReadiumSpeechPlaybackEngine` is generic, its events' `detail` typed per event type instead of `any`
+
+### Fixed
+
+- With `@readium/speech` 0.22, a word spoken in place of a substitution's text, e.g. "carbon" in "carbon dioxide" for "CO2", highlights that text, and a word of an aria label read in place of its element highlights that element, instead of the previous word staying highlighted
+- `play()` from a locator with only a text quote, such as a selection's, starts at the utterance holding that text when it's spoken otherwise, e.g. "1/2" as "½" or an abbreviation with its expansion, or when the utterance is SSML, instead of at the resource's first utterance
+- A spoken word with nothing on the page, e.g. an inline page number or an image's text alternative, clears the word highlight instead of leaving the previous word highlighted
+- Without sentence segmentation, a word after an abbreviation or a footnote reference, or of an abbreviation's expansion, is followed where it is in its element, instead of at the element's start, which could turn the page while it's in view
+
+## [2.15.0] – 2026-11-06
+
+### Added
+
+- `voicesChanged` read-aloud listener, called when the voices `settings.voice` gives each language change, e.g. once picked
+- `languageFallback` read-aloud listener, called once per language without a voice, whose content is then spoken with another
+- `DecorationLineStyle` is exported, for the `lineStyle` of built-in decoration styles from `@readium/decorator` 1.4.0
+
+### Changed
+
+- Read aloud gives content in each of the publication's languages a voice of its own language, picked by `@readium/speech` 0.19's `ReadiumSpeechNavigator`, and `settings.voice` has one for each of them before any is set
+- The default `WebSpeechEngine` also has the voices of the reader's languages (`navigator.languages`), so `languageFallback` is called when none of the publication's languages has a voice, and `getVoices()` lists them too
+- Read aloud takes the reader's language as the publication's when its metadata has none, so `languageOverride` applies to it as to a metadata language
+- The injected CSS selector generator is updated to `css-selector-generator` 3.9.4
+
+### Fixed
+
+- In fixed-layout publications, frames unloaded after paging no longer throw when a keyboard peripheral condition changes, which kept read aloud from activating
+- In fixed-layout publications, paging back and forth quickly no longer leaves an unhandled `Offscreen load timeout` rejection
+- In WebPub, links to another resource with a fragment, such as `chapter.html#note`, go to that element instead of being reported as not in the reading order
+- Locators with a percent-encoded HTML id fragment, such as a table of contents link to a non-ASCII id, go to that element and update the current timeline item. Stored locators keep working. See [`@readium/shared`'s migration guide](../shared/docs/migration-fragment-encoding.md)
+- Taps, clicks and other frame events keep being reported when the shown frame is rebuilt while loading, e.g. when settings change as a resource opens
+- In fixed-layout publications, a page that fails to load is shown blank, sized like the rest of its spread, instead of keeping the spread from showing
+- In reflowable publications, moving to a resource that fails to load reports the failure instead of blocking further navigation
+- Resources whose `head` is empty, and empty WebPub HTML resources, open instead of failing
+- `AudioNavigator` seeks to the start of a track, e.g. going to time 0 of the current track, instead of staying where it is
+- `AudioNavigator` keeps its playback rate when the track changes, instead of going back to normal speed
 
 ## [2.14.0] – 2026-10-23
 

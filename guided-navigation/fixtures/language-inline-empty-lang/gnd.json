@@ -1,0 +1,7 @@
+{
+  "role": ["paragraph"],
+  "text": {
+    "language": "fr",
+    "ssml": "Bonjour <lang xml:lang=\"\">xyz</lang> fin."
+  }
+}

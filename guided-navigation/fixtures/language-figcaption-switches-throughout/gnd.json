@@ -1,0 +1,17 @@
+{
+  "role": ["figure"],
+  "children": [
+    {
+      "role": ["image"],
+      "imgref": "a.png",
+      "name": "x"
+    },
+    {
+      "role": ["caption"],
+      "text": {
+        "language": "en",
+        "plain": "A dog"
+      }
+    }
+  ]
+}

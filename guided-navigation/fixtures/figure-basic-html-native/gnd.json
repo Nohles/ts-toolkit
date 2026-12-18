@@ -1,18 +1,10 @@
 {
-  "role": [
-    "figure"
-  ],
+  "role": ["figure"],
   "children": [
     {
-      "role": [
-        "image"
-      ],
+      "role": ["image"],
       "imgref": "chart.png",
-      "description": {
-        "text": {
-          "plain": "A bar chart showing sales growth"
-        }
-      }
+      "name": "A bar chart showing sales growth"
     }
   ]
 }

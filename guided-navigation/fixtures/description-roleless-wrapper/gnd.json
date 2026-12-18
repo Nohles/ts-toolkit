@@ -1,0 +1,17 @@
+{
+  "description": "Sidebar",
+  "children": [
+    {
+      "role": ["paragraph"],
+      "text": {
+        "plain": "One."
+      }
+    },
+    {
+      "role": ["paragraph"],
+      "text": {
+        "plain": "Two."
+      }
+    }
+  ]
+}

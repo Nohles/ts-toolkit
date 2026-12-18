@@ -1,0 +1,23 @@
+{
+  "role": ["body"],
+  "children": [
+    {
+      "role": ["section", "region", "panel"],
+      "children": [
+        {
+          "role": ["paragraph"],
+          "text": {
+            "plain": "The keeper climbs the last steps of the lighthouse, lantern in hand."
+          }
+        },
+        {
+          "role": ["paragraph", "bubble"],
+          "text": {
+            "plain": "The keeper says: \"Nearly there.\""
+          }
+        }
+      ],
+      "name": "Panel 2"
+    }
+  ]
+}

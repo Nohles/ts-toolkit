@@ -2,6 +2,9 @@
 
 A navigator for web platforms based on the readium Navigator spec. Work is primarily based on the [kotlin toolkit](https://github.com/readium/kotlin-toolkit/tree/develop/readium/navigator/src/main/java/org/readium/r2/navigator), but adapted for the needs of the web.
 
+> [!WARNING]
+> Breaking changes can ship in minor versions. Patch versions never contain breaking changes. Use a tilde range (`~x.y.z`) rather than a caret range, and check the changelog before upgrading to a new minor version.
+
 To build:
 
 ```sh
@@ -29,12 +32,11 @@ This fork is published as `@nohles/readium-navigator`. Consumers that import
 `@readium/navigator` can install the fork using an npm alias, for example:
 
 ```json
-{ "@readium/navigator": "npm:@nohles/readium-navigator@2.14.0-nohles.1" }
+{ "@readium/navigator": "npm:@nohles/readium-navigator@2.19.1-nohles.1" }
 ```
 
-Build the full workspace before packing. The packed navigator uses the matching
-2.14 dependency set: shared 2.8.0, helpers 1.2.1, HTML injectables 2.9.2,
-decorator 1.3.2 and guided navigation 1.2.2. Keep those model dependencies
-coherent in the host and Thorium; mixing Locator class versions can break
-instance checks. Publish only immutable, newly versioned tarballs to the
-configured local registry; do not overwrite upstream `@readium` releases.
+Build the full workspace before packing. Pin `@readium/shared` to
+`2.11.0-nohles.1` throughout Thorium and the host app, including transitive
+dependencies of HTML injectables 2.11.3, decorator 1.4.6 and guided navigation
+1.7.0. A second copy of Shared can break Locator instance checks. Publish
+only new fork versions to the local registry under the `reader` tag.

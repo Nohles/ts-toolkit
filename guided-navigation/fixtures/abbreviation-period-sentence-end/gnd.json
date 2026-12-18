@@ -1,0 +1,7 @@
+{
+  "role": ["paragraph"],
+  "text": {
+    "language": "en",
+    "ssml": "She joined the <sub alias=\"World Health Organization\">W.H.O.</sub> Then she left."
+  }
+}

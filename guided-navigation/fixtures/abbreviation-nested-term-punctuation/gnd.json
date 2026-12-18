@@ -1,25 +1,21 @@
 {
-  "role": [
-    "paragraph"
-  ],
+  "role": ["paragraph"],
   "children": [
     {
       "text": {
-        "plain": "The"
+        "plain": "Ask"
       }
     },
     {
-      "role": [
-        "term"
-      ],
+      "role": ["term"],
       "text": {
-        "ssml": "<sub alias=\"World Health Organization\">W.H.O</sub>",
-        "language": "en"
+        "language": "en",
+        "ssml": "<sub alias=\"Doctor\">Dr.</sub>"
       }
     },
     {
       "text": {
-        "plain": ". said."
+        "plain": "Watson."
       }
     }
   ]

@@ -1,0 +1,28 @@
+{
+  "role": ["figure"],
+  "children": [
+    {
+      "role": ["image"],
+      "imgref": "a.png",
+      "name": "x"
+    },
+    {
+      "role": ["caption"],
+      "children": [
+        {
+          "text": {
+            "language": "fr",
+            "plain": "Un chat"
+          }
+        },
+        {
+          "role": ["credit"],
+          "text": {
+            "language": "en",
+            "plain": "Photo: Jane"
+          }
+        }
+      ]
+    }
+  ]
+}
